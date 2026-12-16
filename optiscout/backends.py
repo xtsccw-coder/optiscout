@@ -127,11 +127,36 @@ def parse_json(text):
     """扫描最外层对象，忽略字符串内的括号，绝不把损坏外层的子对象当成答案。"""
     if not isinstance(text, str):
         raise FormatError("响应不含有效 JSON 对象")
-    fences = list(re.finditer(r"(?mi)^[ \t]*\x60{3}(?:jsonc?)?[ \t]*\r?$", text))
-    if len(fences) % 2:
+    tagged, plain, prose, body = [], [], [], []
+    width, tag = 0, ""
+    for line in text.splitlines(keepends=True):
+        fence = re.fullmatch(r"\x60{3,}([^\x60]*)", line.strip())
+        if not width:
+            if fence:
+                tag = fence[1].strip().casefold()
+                width = len(fence[0]) - len(fence[1])
+                body = []
+            else:
+                prose.append(line)
+        elif fence and not fence[1].strip() and len(fence[0]) >= width:
+            if tag in ("json", "jsonc"):
+                tagged.append("".join(body))
+            elif not tag:
+                plain.append("".join(body))
+            width = 0
+        else:
+            body.append(line)
+    if width and tag in ("json", "jsonc"):
         raise FormatError("响应不含有效 JSON 对象")
-    if fences:
-        text = text[fences[-2].end():fences[-1].start()]
+    for block in [*reversed(tagged), *reversed(plain), "".join(prose)]:
+        try:
+            return _outer_object(block)
+        except FormatError:
+            continue
+    raise FormatError("响应不含有效 JSON 对象")
+
+
+def _outer_object(text):
     last, start, depth = None, 0, 0
     quoted = escape = False
     for i, ch in enumerate(text):
@@ -180,6 +205,9 @@ def fake_answer(value, prompt):
     rows = value["_by_id"]
     if payload.get("scope") == "candidates_batch":
         return {"items": {c["id"]: rows[c["id"]] for c in payload["candidates"] if c["id"] in rows}}
+    if "changes" in payload:
+        return {"decisions": [dict(rows.get(c["id"], rows.get("*", {})), id=c["id"])
+                              for c in payload["changes"]]}
     if "items" in payload:
         ids = [row["candidate"]["id"] for row in payload["items"]]
         return {"cards": [dict(rows[cid], id=cid) for cid in ids if isinstance(rows.get(cid), dict)]}

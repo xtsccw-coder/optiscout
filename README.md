@@ -1,6 +1,6 @@
 # optiscout
 
-先找出代码里值得改的地方，再查标准库、现成库和同类项目，最后给出带出处的中文建议。第一批实现了 `scan → scout → report`。工具不会自动修改目标源码、提交或推送。显式启用基线时，你提供的命令会在目标目录执行。
+先找出代码里值得改的地方，再查标准库、现成库和同类项目，最后给出带出处的中文建议。完整侦察按 `scan → scout → report` 运行。之后可定期巡逻，也可以生成任务书供你审批。工具不会自动修改目标源码、提交或推送。显式启用基线时，你提供的命令会在目标目录执行。
 
 **权限提醒**　Codex 和 agy 默认使用完全权限。分析员在目标项目内只读浏览，程序对每次调用前后的目标目录做哈希和 Git 状态比较。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
 
@@ -35,7 +35,12 @@ python -B -m optiscout report runs/sample --only C02
 | `report <运行目录>` | 读取本地记录，重新生成中文报告。未查参考的候选会标为待评审 |
 | `run <目录>` | 顺序执行上述三步。同一目标和参数使用相同 `--run-dir` 可以续跑 |
 | `probe github "python cachetools"` | 试查一次。还支持 `probe pypi tenacity`、`probe npm "lru cache"`、`probe web "python lru"`。web 会使用模型 |
-| `plan`、`improve` | 接口占位，分别计划在第二批和第三批开放 |
+| `patrol <目录>` | 首次建立基线，此后比较工作区和已跟踪的公开参考。加 `--broad` 立即扩大搜索 |
+| `dismiss <变化编号> [理由] --run-dir <巡逻目录>` | 压住这一条变化。新版本等实质证据仍可重新提醒 |
+| `plan <运行目录> [--only C01]` | 从已核实候选生成待审批任务书。默认取推荐榜第一项，也可用 `--from-patrol P01` 选择巡逻变化 |
+| `approve <计划编号> --run-dir <运行目录>` | 批准当前版本的任务书，绑定涉及文件的摘要与 Git HEAD |
+| `reject <计划编号> [理由] --run-dir <运行目录>` | 驳回任务书并保留理由 |
+| `improve` | 第三批开放，当前不会自动执行任务书 |
 
 **真实执行可能消耗模型额度并把源码片段发送给所选模型。** 先用 `--dry-run` 查看提示词和净化结果。没有真实模型时可以将分析、查词、评审角色分别设为 `none`。没有分析结果时仍可生成项目画像和项目级检索词。
 
@@ -43,6 +48,29 @@ python -B -m optiscout report runs/sample --only C02
 - `--only C01` 限定候选。`--max-candidates 5` 限制处理数量。项目级比较单独进行。
 - `--baseline --test "python -B -m unittest discover -s tests" --bench "python -B bench.py" --timeout 120` 显式执行可信的基线命令。也可在配置的 `baseline` 中指定命令字符串或参数数组。仅提供命令不会自动执行。不会运行画像猜测的命令和模型提出的验证命令。
 - 独立调用 `scan`、`scout`、`report` 会重跑该阶段，成功的检索可复用缓存。目标内容变化后请重新 `scan` 或新建运行。`run` 续跑使用上次快照，不监视文件变动。同一目录请勿同时启动两个流程。
+
+## 巡逻和审批
+
+下面用本地样例演示。把命令中的编号换成报告实际给出的编号。
+
+```powershell
+python -B -m optiscout patrol tests/fixtures/sample_project --offline --config tests/fixtures/fake.json
+python -B -m optiscout plan runs/sample --only C02 --offline --config tests/fixtures/fake.json
+python -B -m optiscout approve 001-C02 --run-dir runs/sample
+python -B -m optiscout reject 001-C02 --run-dir runs/sample "需要调整"
+```
+
+首次巡逻会寻找同项目最近的成功完整记录，找不到就先做一次完整侦察。首次不提醒。以后每次都检查工作区和跟踪的参考，默认每 7 天重放净化后的公开接口查询。广搜不调用网页模型。可设 `search.track_readme` 为 `true`，跟踪 GitHub README 的功能段。仅排名、星数或 README 变化不会触发提醒。没有待评审变化时不会调用评审模型。
+
+每次查看运行目录里的 `patrol.md` 或 `patrol.json`。默认最多列出 3 项行动建议。设置 `patrol.notify` 为 `true` 可通过本地事件流订阅 `patrol_notification`，不会向外部服务发送消息。需要驳回时用报告里的命令，也可以用 `--project <目标目录或项目键>` 选择项目。不同运行可重复使用同一编号，建议明确指定运行目录。
+
+默认每轮最多调用模型 20 次，输入共 240000 个字符。看到「未查完」时，使用输出的续跑命令，保留原来的 `--run-dir`，可加 `--max-calls 40 --max-input-chars 480000`。续跑有新一轮预算，已完成的相同答卷不重复计费。失败、未查完、预演和发生只读变动警报的巡逻不会更新基线。项目基线及缓存保存在记录根目录的 `_projects/<项目键>/`，共享接口限流记录在 `_projects/_rate_limit.json`。
+
+任务书在 `plans/`，审批账本单独放在运行目录的 `plan_approvals.json`。请先阅读 Markdown 和 JSON 再批准。修改任务书、涉及文件或 Git HEAD 后，原批准失效，需重新审查和批准。Python 调用方执行前应使用 `verify_plan_approval`，查看动态状态用 `list_plans`。预演只写提示词，不生成可批准计划。
+
+### 手动设置 Windows 定时巡逻
+
+需要定时运行时，由你打开「任务计划程序」，选择「创建基本任务」，设置每天或每周触发，操作选「启动程序」。程序填写本机 Python 3.12 的完整路径，参数填写 `-B -m optiscout patrol "目标项目完整路径" --config "配置文件完整路径"`，起始目录填写 optiscout 所在目录。可先加 `--offline` 用假配置试跑。请自行确认真实调用预算。工具不会注册计划任务、开机自启或修改注册表。
 
 ## 两层配置
 
@@ -96,6 +124,6 @@ if result["ok"]:
     print(read_events(result["run_dir"], after_seq=0))
 ```
 
-`state.json` 包含阶段、进度和篡改警报。`events.jsonl` 按递增序号记录脱敏事件。`report.json` 提供前三项、完整卡片、替换清单、竞品、未核实项和驳回项。每条建议都说明问题、收益、代价。下一步命令供第二批计划功能接入，当前尚不能生成计划。
+`state.json` 包含阶段、进度和篡改警报。`events.jsonl` 按递增序号记录脱敏事件。`report.json` 提供前三项、完整卡片、替换清单、竞品、未核实项和驳回项。每条建议都说明问题、收益、代价。复制下一步命令即可生成待审批计划。
 
 候选检索词一次生成，判定按 `judge_batch_size` 分批，每批最多 5 项。`max_feature_gaps` 独立控制竞品差距条数。`search.web_timeout` 默认 180 秒。`json_repair_retry` 默认允许一次格式修复，限额错误和超时不重试。Codex 沙箱支持 `full`、`write`、`read` 及其 CLI 长名称。agy 的时间戳位置和互斥量可配置，默认间隔 10 秒。

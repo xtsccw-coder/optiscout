@@ -7,18 +7,21 @@ from pathlib import Path
 
 from .autoconfig import ensure_local_config, find_gh
 from .backends import Backend
-from .common import ROOT, check_path, config, validate_improve_roles
+from .common import ID_RE, ROOT, check_path, config, validate_improve_roles
 from .improve import improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
-from .plan import plan
+from .plan import approve_plan, plan, reject_plan
+from .patrol import dismiss_change, run_patrol
 from .privacy import redact
-from .records import build_resume_cmd, extract_resume_options, optional
+from .records import build_resume_cmd, extract_resume_options, list_runs, optional
 from .winutil import expand
 
-COMMANDS = ("doctor", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve")
-VALUE_FLAGS = {"--config", "--run-dir", "--only", "--max-candidates", "--test", "--bench", "--timeout", "--port", "--run"}
-STAGE_META = {"scan": (1, 3, "扫描项目"), "scout": (2, 3, "查找参考"), "report": (3, 3, "生成报告"), "probe": (1, 1, "试查参考")}
-ROLE_LABELS = {"analyst": "分析员", "scout": "侦察员", "compare": "竞品对比", "judge": "评审员", "web": "网页检索"}
+COMMANDS = ("doctor", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve",
+            "patrol", "dismiss", "approve", "reject")
+VALUE_FLAGS = {"--config", "--run-dir", "--only", "--max-candidates", "--test", "--bench", "--timeout", "--port", "--run",
+               "--from-patrol", "--max-calls", "--max-input-chars", "--project"}
+STAGE_META = {"patrol": (1, 1, "巡逻"), "scan": (1, 3, "扫描项目"), "scout": (2, 3, "查找参考"), "report": (3, 3, "生成报告"), "probe": (1, 1, "试查参考")}
+ROLE_LABELS = {"planner": "方案员", "patrol_judge": "巡逻评审员", "analyst": "分析员", "scout": "侦察员", "compare": "竞品对比", "judge": "评审员", "web": "网页检索"}
 
 
 class Parser(argparse.ArgumentParser):
@@ -73,7 +76,11 @@ def parser():
         "scout": "只执行第 2 阶段：公开参考检索与评审",
         "report": "只执行第 3 阶段：生成中文优化报告",
         "probe": "试查公开检索接口（默认不建运行目录）",
-        "plan": "定方案（第二批开放）",
+        "patrol": "检查项目和公开参考的变化，首次仅建立基线",
+        "dismiss": "驳回本次变化，实质证据更新后可重新提醒",
+        "plan": "从已核实候选或巡逻变化生成待审批任务书",
+        "approve": "批准指定计划并绑定当前内容与项目基线",
+        "reject": "驳回指定计划",
         "improve": "按批准方案改进（第三批开放）",
     }
     for cmd, desc in descs.items():
@@ -81,8 +88,20 @@ def parser():
         _add_options(sub, suppress=True, hide_advanced=False)
         if cmd in ("run", "scan", "scout", "report"):
             sub.add_argument("target", metavar="目标目录" if cmd in ("run", "scan") else "运行目录")
+        elif cmd == "patrol":
+            sub.add_argument("target", metavar="目标目录")
+            sub.add_argument("--broad", action="store_true", help="本次也重跑广泛搜索")
+            sub.add_argument("--max-calls", type=int, help="本次模型调用上限")
+            sub.add_argument("--max-input-chars", type=int, help="本次模型输入字符上限")
         elif cmd in ("plan", "improve"):
             sub.add_argument("target", nargs="?", metavar="运行目录")
+            if cmd == "plan":
+                sub.add_argument("--from-patrol", metavar="变化编号")
+        elif cmd in ("approve", "reject", "dismiss"):
+            sub.add_argument("identifier", metavar="变化编号" if cmd == "dismiss" else "计划编号")
+            sub.add_argument("extra", nargs="?", metavar="计划编号" if cmd == "approve" else "理由")
+            if cmd == "dismiss":
+                sub.add_argument("--project", help="目标目录或项目键")
         elif cmd == "probe":
             sub.add_argument("provider", choices=("github", "pypi", "npm", "web"))
             sub.add_argument("query", metavar="查询词")
@@ -157,7 +176,8 @@ def normalize_argv(argv: list[str]) -> list[str] | None:
                     extra += ["--only", resumed["only"]]
                 if resumed["max_candidates"] is not None and not _has_flag(argv, "--max-candidates"):
                     extra += ["--max-candidates", str(resumed["max_candidates"])]
-                return argv[:i] + ["run", state["target"], "--run-dir", str(candidate.resolve())] + argv[i + 1:] + extra
+                route = "patrol" if state.get("kind") == "patrol" else "run"
+                return argv[:i] + [route, state["target"], "--run-dir", str(candidate.resolve())] + argv[i + 1:] + extra
             return argv[:i] + ["run", tok] + argv[i + 1:]
         if _looks_like_path(tok):
             raise ValueError(f"目标目录不存在：{tok}")
@@ -171,9 +191,9 @@ def apply_saved_resume_options(args, raw_argv: list[str]) -> dict | None:
     在自动初始化和读取配置之前调用，把原运行记录的 offline/dry_run/config/only/max_candidates 应用到实际 args，
     防止离线或历史未知模式运行被静默升级为真实模型调用。
     """
-    if args.command in ("scout", "report"):
+    if args.command in ("scout", "report", "plan"):
         resume_dir = Path(args.target)
-    elif args.command in ("run", "scan") and args.run_dir:
+    elif args.command in ("run", "scan", "patrol") and args.run_dir:
         resume_dir = Path(args.run_dir)
     else:
         return None
@@ -189,7 +209,7 @@ def apply_saved_resume_options(args, raw_argv: list[str]) -> dict | None:
         args.dry_run = True
     if saved["config"] and not _has_flag(raw_argv, "--config"):
         args.config = saved["config"]
-    if saved["only"] and not _has_flag(raw_argv, "--only"):
+    if saved["only"] and not getattr(args, "from_patrol", None) and not _has_flag(raw_argv, "--only"):
         args.only = saved["only"]
     if saved["max_candidates"] is not None and not _has_flag(raw_argv, "--max-candidates"):
         args.max_candidates = saved["max_candidates"]
@@ -266,7 +286,7 @@ def print_summary(report_data: dict, run_dir: str | None):
             print(f"   换了能好多少：{item.get('expected_gain', '待确认')}")
             print(f"   代价是什么　：{item.get('cost', '待确认')}")
             if item.get("next_cmd"):
-                print(f"   下一步命令（第二批开放）：{item['next_cmd']}")
+                print(f"   下一步命令：{item['next_cmd']}")
     if run_dir:
         print("")
         print(f"完整报告：{Path(run_dir) / 'report.md'}")
@@ -321,7 +341,7 @@ def error_info(
         elif "未找到可执行文件" in message or "后端未配置" in message or "未探测到允许自动选用" in message:
             hint = "运行 optiscout init 自动探测本机工具，或运行 optiscout doctor 查看缺失项。"
         elif "preview/" in message:
-            hint = "请对原运行目录（不含 preview/）执行 report。"
+            hint = f"请对原运行目录（不含 preview/）执行 {command}。"
         elif "请先完成 scan" in message:
             hint = "请先对目标项目执行 optiscout <项目目录> 或 optiscout scan <项目目录>。"
     info = dict(type=type(exc).__name__, message=redact(message), hint=hint)
@@ -422,13 +442,27 @@ def main(argv=None):
         if normalized is None:
             print_quickstart()
             return 0
-        args = parser().parse_args(normalized)
+        args, trailing = parser().parse_known_args(normalized)
+        if trailing:
+            if (args.command in ("dismiss", "reject") and not args.extra and len(trailing) == 1
+                    and not trailing[0].startswith("-")):
+                args.extra = trailing[0]
+            else:
+                raise ValueError("参数错误，请用 --help 查看命令和可选项。")
         command = output["command"] = args.command
         target_arg = getattr(args, "target", None)
+        if command == "plan" and target_arg is None:
+            if args.run_dir and (Path(args.run_dir) / "state.json").is_file():
+                target_arg = args.target = args.run_dir
+            elif args.run_dir and not args.only and not args.from_patrol:
+                # 兼容旧版只传 --run-dir 的命令发现请求，不创建任何产物。
+                output["data"] = dict(help=_format_help_for(command))
+                print(json.dumps(output, ensure_ascii=False) if machine else output["data"]["help"])
+                return 0
         # N8：解析后、自动初始化前统一校验需要目标/运行目录的命令非空
-        if command in ("run", "scan", "scout", "report"):
+        if command in ("run", "scan", "scout", "report", "patrol", "plan"):
             if target_arg is None or not str(target_arg).strip():
-                raise ValueError("运行目录不能为空" if command in ("scout", "report") else "目标目录不能为空")
+                raise ValueError("运行目录不能为空" if command in ("scout", "report", "plan") else "目标目录不能为空")
         if command == "init":
             force = bool(getattr(args, "force", False))
             target_cfg = check_path(Path(args.config).resolve()) if args.config else None
@@ -464,9 +498,9 @@ def main(argv=None):
             mode = "none" if args.no_open else "browser" if args.browser else "window"
             return serve(cfg, port=args.port, open_mode=mode, initial_run=args.web_run)
         # N1：在自动初始化与加载配置之前，对所有续跑入口统一恢复原运行的安全选项
-        if command in ("run", "scan", "scout", "report"):
+        if command in ("run", "scan", "scout", "report", "patrol", "plan"):
             apply_saved_resume_options(args, raw_argv)
-        if command in ("run", "scan", "scout"):
+        if command in ("run", "scan", "scout", "patrol"):
             _maybe_auto_init(args, machine=machine)
         cfg = config(args.config)
         if command == "doctor":
@@ -479,11 +513,62 @@ def main(argv=None):
                 print(f"gh [{'通过' if gh_exe else '未安装'}] " + ("GitHub 搜索走高限额接口" if gh_exe else "未安装，自动走匿名接口"))
                 if not args.config and not (ROOT / "config.local.json").is_file():
                     print("提示：尚未生成 config.local.json，运行 `optiscout init` 或直接侦察目录即可自动探测生成。")
-        elif command in ("plan", "improve"):
-            if command == "improve":
-                validate_improve_roles(cfg)
+        elif command == "patrol":
+            opts = RunOptions.from_args(args)
+            opts.on_event = None if machine else ProgressPrinter()
+            data = run_patrol(opts, cfg, force_broad=args.broad, max_calls=args.max_calls,
+                              max_input_chars=args.max_input_chars)
+            output.update(data=data, run_dir=data["run_dir"], ok=data["ok"], status=data["status"])
+            if not data["ok"]:
+                error = data["error"]
+                if error["type"] == "KeyboardInterrupt":
+                    raise KeyboardInterrupt()
+                if error["type"] == "BudgetExceeded":
+                    raise BudgetExceeded(error["message"])
+                raise RuntimeError(error["message"])
+            if not machine:
+                print(data["summary"], data["report_path"])
+                for row in data["pushed"]:
+                    print(row["id"], row["summary"], row["next_cmd"])
+        elif command == "plan":
+            output["run_dir"] = str(Path(args.target).resolve())
+            data = plan(args.target, only=args.only, from_patrol=args.from_patrol, cfg=cfg,
+                        offline=args.offline, dry_run=args.dry_run, on_event=None if machine else ProgressPrinter())
+            output["data"] = data
+            if not machine:
+                print(data.get("message") or f"已生成待审批计划 {data['id']}　{Path(args.target) / data['md_file']}")
+        elif command == "dismiss":
+            project = args.project
+            by_path = project and Path(project).is_dir()
+            data = dismiss_change(args.identifier, args.extra or "", cfg=cfg if args.config or not args.run_dir else None,
+                                  target=project if by_path else None, project_key=None if by_path else project,
+                                  run_dir=args.run_dir)
+            output.update(run_dir=data["run_dir"], data=data)
+            if not machine:
+                print("已驳回变化", args.identifier)
+        elif command in ("approve", "reject"):
+            folder, pid = args.run_dir, args.identifier
+            if command == "approve" and args.extra:
+                if folder:
+                    raise ValueError("运行目录重复指定")
+                folder, pid = pid, args.extra
+            if not folder:
+                if not ID_RE.fullmatch(pid):
+                    raise ValueError("计划编号无效")
+                matches = [r["run_dir"] for r in list_runs(cfg)
+                           if (Path(r["run_dir"]) / "plans" / (pid + ".json")).is_file()]
+                if len(matches) != 1:
+                    raise ValueError("计划不存在或编号不唯一，请用 --run-dir 指定运行目录")
+                folder = matches[0]
+            output["run_dir"] = str(Path(folder).resolve())
+            output["data"] = (approve_plan(folder, pid) if command == "approve"
+                              else reject_plan(folder, pid, args.extra or ""))
+            if not machine:
+                print("已批准计划" if command == "approve" else "已驳回计划", pid)
+        elif command == "improve":
+            validate_improve_roles(cfg)
             try:
-                plan(args.target) if command == "plan" else improve(args.target, None)
+                improve(args.target, None)
             except NotImplementedError as exc:
                 output["data"] = dict(implemented=False, message=str(exc))
                 if not machine:

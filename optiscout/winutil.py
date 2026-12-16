@@ -161,12 +161,14 @@ def find_codex():
 def listening(host, port):
     """只读本机套接字表，不连接端口，也不发送探测请求。"""
     addresses = {"127.0.0.1", "[::1]"} if host == "localhost" else {f"[{host}]" if ":" in host else host}
-    addresses.update({"0.0.0.0", "[::]"})
+    addresses.add("[::]")
+    if ":" not in host:
+        addresses.add("0.0.0.0")
     if os.name == "nt":
-        output = run_process(["netstat", "-an", "-p", "tcp"], timeout=5).stdout
+        output = run_process(["netstat", "-an"], timeout=5).stdout
         for line in output.splitlines():
             fields = line.split()
-            if len(fields) >= 4 and fields[3] == "LISTENING" and fields[1] in {
+            if len(fields) >= 4 and fields[0] == "TCP" and fields[3] == "LISTENING" and fields[1] in {
                     f"{addr}:{port}" for addr in addresses}:
                 return True
     elif shutil.which("ss"):

@@ -375,4 +375,7 @@ def verify(item, source, measurements=()):
     if not isinstance(item.get("search_hints"), list) or not all(isinstance(q, str) for q in item["search_hints"]):
         errors.append("检索词格式错误")
         item["search_hints"] = []
-    return dict(safe_data(item), stable_key=stable_key(item), status="unverified" if errors else "verified", issues=errors)
+    normalized = [" ".join(unicodedata.normalize("NFKC", x).split()) if isinstance(x, str) else x
+                  for x in snippets]
+    return dict(safe_data(item), stable_key=stable_key(item), evidence_hash=digest(normalized)[:16],
+                lifecycle_status="open", status="unverified" if errors else "verified", issues=errors)

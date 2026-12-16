@@ -174,7 +174,7 @@ def render(data, dep_count):
         if c["refs"]:
             lines.append("- **参考来源**：" + "、".join(link(r) for r in c["refs"]))
         lines += [
-            "- **下一步命令**（第二批开放）：" + _code_line(c["next_cmd"]),
+            "- **下一步命令**：" + _code_line(c["next_cmd"]),
             "",
         ]
     if not data["top3"]:

@@ -1,5 +1,10 @@
 """只读公开检索。每个实际请求单独限速，缓存按来源、查询和检索参数隔离。"""
+import base64
+import hashlib
 import json
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 import os
 import re
 import shutil
@@ -9,9 +14,23 @@ import urllib.request
 from urllib.parse import quote, urlencode
 
 from .backends import NoRedirect
-from .common import digest, read, save
-from .privacy import safe_data, valid_url
-from .winutil import run_process
+from .common import ID_RE, check_path, digest, read, save, write_lock
+from .privacy import PACKAGE, safe_data, valid_url
+from .winutil import expand, run_process
+
+HEADER_KEYS = {"etag", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"}
+
+
+def _repo_name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", name) or ".." in name:
+        raise ValueError("仓库名称无效")
+    return name
+
+
+def _verified(row):
+    safe = valid_url(row.get("url")) and row.get("link_safe") is not False and row.get("status", "verified") == "verified"
+    return safe_data(dict(row, status="verified" if safe else "unverified", link_safe=safe))
+
 
 
 def response_headers(response):
@@ -66,8 +85,116 @@ def pypi_license(info):
     return raw.strip()[:120] or None
 
 
+
+def _seconds(value, default=0):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+class RateLimiter:
+    """共享请求时刻。长时间冷却交给下一轮，避免长时间占用进程。"""
+    def __init__(self, record_root, *, clock=time.time, sleeper=time.sleep, max_wait=10):
+        self.path = check_path(Path(expand(record_root)).resolve()) / "_projects" / "_rate_limit.json"
+        self.clock, self.sleeper, self.max_wait = clock, sleeper, max_wait
+
+    def _load(self):
+        return read(self.path)["providers"] if self.path.exists() else {}
+
+    def acquire(self, key, interval):
+        start = elapsed = self.clock()
+        while True:
+            with write_lock(self.path.parent):
+                state = self._load()
+                row = state.setdefault(key, {})
+                now = max(elapsed, self.clock())
+                due = max(row.get("last_call", now - interval) + interval,
+                          row.get("reset_at", 0) if row.get("limited") else 0)
+                if due <= now:
+                    row.update(last_call=now, limited=False)
+                    save(self.path, providers=state)
+                    return
+                if due - start > self.max_wait:
+                    raise TimeoutError("接口限流冷却中")
+            # 等待时不占用其它接口的锁。醒来后重新检查并发请求和最新冷却时间。
+            self.sleeper(due - now)
+            elapsed = due
+
+    def update(self, key, headers, status):
+        headers = {k.lower(): v for k, v in headers.items()}
+        remaining = _seconds(headers.get("x-ratelimit-remaining"), None)
+        now = self.clock()
+        reset = _seconds(headers.get("x-ratelimit-reset"))
+        retry = headers.get("retry-after")
+        if retry:
+            try:
+                reset = max(reset, now + int(retry))
+            except (TypeError, ValueError):
+                try:
+                    reset = max(reset, parsedate_to_datetime(retry).timestamp())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        limited = remaining == 0 or status in (403, 429) or bool(retry)
+        if limited and reset <= now:
+            reset = now + 60
+        with write_lock(self.path.parent):
+            state = self._load()
+            row = state.setdefault(key, {})
+            if row.get("limited") and row["reset_at"] > now:
+                limited, reset = True, max(reset, row["reset_at"])
+            row.update(remaining=remaining, reset_at=reset, limited=limited)
+            save(self.path, providers=state)
+
+
+def readme_hash(text):
+    lines = text.splitlines()
+    selected = []
+    depth = 0
+    for line in lines:
+        heading = re.match(r"^\s*(#{1,6})\s+(.+)", line)
+        if heading:
+            if depth and len(heading[1]) <= depth:
+                break
+            if not depth and re.search(r"features|highlights|what['’]s new|功能|特性", heading[2], re.I):
+                depth = len(heading[1])
+                continue
+        if depth:
+            selected.append(line)
+    if not selected:
+        selected = [line for line in lines[:100] if re.match(r"^\s*(?:[-*+]|\d+\.)\s", line)]
+    content = " ".join(safe_data("\n".join(selected)).casefold().split())
+    return hashlib.sha256(content.encode()).hexdigest()[:16] if content else None
+
+
+def _timestamp(clock):
+    return datetime.fromtimestamp(clock(), timezone.utc).isoformat()
+
+
+def _cache_write(path, provider, query, results, headers, clock, previous=None, unchanged=False):
+    old = previous or {}
+    history = old.get("history", [])
+    if old and not unchanged and old.get("results") != results:
+        history = [*history[-2:], {k: old.get(k) for k in ("fetched_at", "etag", "results")}]
+    checked = _timestamp(clock)
+    headers = {k.lower(): v for k, v in headers.items() if k.lower() in HEADER_KEYS}
+    entry = safe_data(dict(provider=provider, query=query, checked_at=checked,
+                           fetched_at=old["fetched_at"] if unchanged else checked, etag=headers.get("etag"),
+                           headers=headers, results=results, history=history))
+    save(path, **entry)
+    return entry
+
+
 class Search:
-    def __init__(self, cfg, folder, sanitizer, model, offline=False, dry=False, fake_web=False, on_query=None):
+    def __init__(self, cfg, folder, sanitizer, model, offline=False, dry=False, fake_web=False, on_query=None,
+                 *, record_root=None, project_key=None, clock=time.time, sleeper=time.sleep, refresh=False):
+        self.clock, self.sleeper, self.refresh = clock, sleeper, refresh
+        self.rate = RateLimiter(record_root, clock=clock, sleeper=sleeper) if record_root else None
+        self.cache_dir = folder / "search_cache"
+        if record_root and project_key:
+            if not ID_RE.fullmatch(project_key):
+                raise ValueError("项目键无效")
+            self.cache_dir = self.rate.path.parent / project_key / "search_cache"
         self.cfg, self.folder, self.sanitizer = cfg, folder, sanitizer
         self.model, self.offline, self.dry = model, offline, dry
         self.fake_web = fake_web
@@ -78,24 +205,35 @@ class Search:
         self.timeout = cfg["timeout"]
         self.providers = dict(github=self.github, pypi=self.pypi, npm=self.npm, web=self.web)
 
+    def _headers(self, key, headers, status):
+        provider = "github" if key.startswith("github") else key
+        self.last_headers[provider] = headers
+        if status in (403, 429):
+            self.blocked.add(provider)
+        if self.rate:
+            self.rate.update(key, headers, status)
+
     def request(self, provider, url):
         self.pace(provider)
         try:
             data = get_json(url, self.timeout)
         except urllib.error.HTTPError as exc:
-            self.last_headers[provider] = response_headers(exc)
-            if exc.code in (403, 429):
-                self.blocked.add(provider)
+            self._headers(provider, response_headers(exc), exc.code)
             raise
-        self.last_headers[provider] = getattr(data, "headers", {})
+        self._headers(provider, getattr(data, "headers", {}), 200)
         return data
 
     def pace(self, provider):
-        gap = max(0.1, float(self.cfg["interval"][provider]))
-        delay = self.last.get(provider, -gap) + gap - time.monotonic()
+        base = "github" if provider.startswith("github") else provider
+        gap = max({"github": 6, "github_gh": 2, "github_code": 6}.get(provider, .1),
+                  float(self.cfg["interval"][base]))
+        if self.rate:
+            self.rate.acquire(provider, gap)
+            return
+        delay = self.last.get(provider, -gap) + gap - self.clock()
         if delay > 0:
-            time.sleep(delay)
-        self.last[provider] = time.monotonic()
+            self.sleeper(delay)
+        self.last[provider] = self.clock()
 
     def query(self, provider, raw, target):
         if provider not in self.providers:
@@ -114,17 +252,22 @@ class Search:
         simulated = self.fake_web if provider == "web" else "fixtures" in self.cfg
         key = digest([provider, query, self.limit, self.cfg.get("code"), self.cfg.get("fixtures"), simulated])
         cache = self.folder / "search_cache" / f"{key}.json"
+        shared = self.cache_dir / (digest(["query", provider, query, self.limit, self.cfg.get("code"), simulated]) + ".json")
+        prior = read(shared) if shared.is_file() else {}
         if self.dry:
             entry["status"] = "预演"
             if provider == "web":
                 self.model("web", {"query": query})
             return []
-        if cache.is_file():
+        if cache.is_file() and not self.refresh:
             data = read(cache)
             if data.get("provider") == provider and data.get("query") == query:
                 self.last_headers[provider] = data.get("headers", {})
                 entry["status"] = "缓存"
                 return data["results"]
+        if self.offline and not simulated and prior and not self.refresh:
+            entry["status"] = "缓存"
+            return [dict(hit, status="unverified", link_safe=False) for hit in prior["results"]]
         if provider in self.blocked or (self.offline and not simulated):
             entry["status"] = "已跳过"
             return []
@@ -133,10 +276,11 @@ class Search:
                 results = self.cfg["fixtures"].get(provider, {}).get(query, [])
             else:
                 results = self.providers[provider](query)
-            results = [safe_data(r) for r in results if isinstance(r, dict) and valid_url(r.get("url"))]
+            results = [_verified(r) for r in results if isinstance(r, dict) and valid_url(r.get("url"))]
             results = results[:self.limit]
-            save(cache, provider=provider, query=query, simulated=simulated, results=results,
-                 headers=self.last_headers.get(provider, {}))
+            row = _cache_write(shared, provider, query, results, self.last_headers.get(provider, {}), self.clock, prior)
+            if shared != cache:
+                save(cache, simulated=simulated, **row)
             entry["status"] = "模拟" if simulated else "已查询"
             return results
         except urllib.error.HTTPError as exc:
@@ -153,11 +297,14 @@ class Search:
                    GH_NO_UPDATE_NOTIFIER="1", GH_NO_EXTENSION_UPDATE_NOTIFIER="1")
 
         def cli(*args):
-            self.pace("github")
+            key = "github_code" if args[:2] == ("search", "code") else "github_gh"
+            self.pace(key)
             r = run_process([gh, *args], env=env, timeout=self.timeout)
             if r.returncode:
                 if re.search("rate limit|HTTP (403|429)", r.stderr, re.I):
-                    self.blocked.add("github")
+                    headers = {k.lower(): v.strip() for line in r.stdout.splitlines()
+                               for k, _, v in [line.partition(":")] if k.lower() in HEADER_KEYS}
+                    self._headers(key, headers, 429)
                 code = re.search(r"HTTP (403|404|429|451)", r.stderr)
                 if code:
                     raise urllib.error.HTTPError("https://api.github.com", int(code[1]), "gh 请求失败", {}, None)
@@ -169,6 +316,7 @@ class Search:
                 self.last_headers["github"] = {
                     k.lower(): v.strip() for line in header.splitlines() for k, _, v in [line.partition(":")]
                     if k.lower() in selected}
+                self._headers(key, self.last_headers["github"], 200)
             return json.loads(output)
 
         def api(path):
@@ -180,6 +328,8 @@ class Search:
             try:
                 names = [r["fullName"] for r in cli("search", "repos", query, "--visibility", "public",
                          "--limit", str(self.limit), "--json", "fullName")]
+            except TimeoutError:
+                raise
             except OSError:
                 if "github" in self.blocked:
                     raise
@@ -254,3 +404,156 @@ class Search:
                 for r in answer.get("results", []) if isinstance(r, dict)
                 and all(isinstance(r.get(k), str) and r[k].strip() for k in ("title", "summary", "url"))
                 and valid_url(r["url"])]
+
+    def _metadata(self, provider, target, url, project, etag=None):
+        path = self.cache_dir / (digest([provider, target]) + ".json")
+        old = read(path) if path.is_file() else {}
+        # 只有本地存在可复用的缓存正文时才发送 If-None-Match，避免孤儿 ETag 触发 304 缺少缓存。
+        tag = old.get("etag") if isinstance(old.get("results"), dict) else None
+        self.pace(provider)
+        try:
+            data, headers, status = fetch_json(url, self.timeout, etag=tag)
+        except urllib.error.HTTPError as exc:
+            self._headers(provider, response_headers(exc), exc.code)
+            raise
+        headers = {k.lower(): v for k, v in headers.items() if k.lower() in HEADER_KEYS}
+        self._headers(provider, headers, status)
+        if status == 304:
+            if not old or tag != old.get("etag"):
+                raise ValueError("304 缺少对应的本地缓存")
+            results = old["results"]
+            headers = {**old["headers"], **headers}
+        elif status == 200:
+            results = project(data)
+        else:
+            raise urllib.error.HTTPError(url, status, "元数据请求失败", headers, None)
+        entry = _cache_write(path, provider, target, results, headers, self.clock, old, status == 304)
+        return dict(entry["results"], etag=entry["etag"])
+
+    def _fixture(self, provider, key, name):
+        if self.dry:
+            return {}
+        fixtures = self.cfg.get("fixtures")
+        if fixtures is None:
+            return {} if self.offline else None
+        for table in (fixtures.get("tracking", {}).get(provider, {}), fixtures.get(provider, {})):
+            for identifier in (str(key), name):
+                obj = table.get(identifier)
+                if isinstance(obj, dict):
+                    return safe_data(obj)
+            for rows in table.values():
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    if provider == "github":
+                        matched = ((key and str(row.get("repo_id")) == str(key)) or
+                                   (name and row.get("url", "").rstrip("/") == "https://github.com/" + name))
+                    else:
+                        matched = row.get("package_name", row.get("name")) == name
+                    if matched:
+                        return safe_data(row)
+        return {}
+
+    def track_github(self, repo_id=None, full_name=None, *, etag=None):
+        if repo_id is not None:
+            if not re.fullmatch(r"[1-9]\d*", str(repo_id)):
+                raise ValueError("仓库编号无效")
+            path = f"repositories/{repo_id}"
+        else:
+            _repo_name(full_name)
+            path = "repos/" + full_name
+        fixture = self._fixture("github", repo_id, full_name)
+        if fixture is not None:
+            if not fixture:
+                return {}
+            name = fixture.get("full_name") or fixture.get("url", "").split("github.com/")[-1] or full_name
+            _repo_name(name)
+            return _verified(dict(fixture, full_name=name, kind="repo", url="https://github.com/" + name))
+        base = "https://api.github.com/"
+
+        def repository(obj):
+            if obj.get("private") or obj.get("visibility", "public") != "public":
+                raise ValueError("拒绝跟踪非公开仓库")
+            name = _repo_name(obj["full_name"])
+            return dict(repo_id=obj.get("id", repo_id), full_name=name, name=name, kind="repo",
+                        url="https://github.com/" + name, archived=obj.get("archived", False),
+                        license=(obj.get("license") or {}).get("spdx_id"), stars=obj.get("stargazers_count"),
+                        last_update=obj.get("pushed_at"), pushed_at=obj.get("pushed_at"),
+                        default_branch=obj.get("default_branch"), pinned_sha=obj.get("pinned_sha"))
+
+        row = self._metadata("github", path, base + path, repository, etag)
+
+        def extra(suffix, project):
+            try:
+                return self._metadata("github", path + suffix, base + "repos/" + row["full_name"] + suffix, project)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                return {}
+
+        release = extra("/releases/latest", lambda obj: dict(version=obj.get("tag_name"),
+                        tag_name=obj.get("tag_name"), published_at=obj.get("published_at")))
+        row.update({k: v for k, v in release.items() if k != "etag"})
+        if row["default_branch"]:
+            head = extra("/git/ref/heads/" + quote(row["default_branch"], safe="/"),
+                         lambda obj: dict(pinned_sha=obj["object"]["sha"]))
+            row["pinned_sha"] = head.get("pinned_sha") or row["pinned_sha"]
+        if not row.get("version"):
+            row["version"] = row.get("pinned_sha") or row.get("pushed_at")
+        if self.cfg.get("track_readme", False):
+            def _decode_readme(obj):
+                if (not isinstance(obj, dict) or obj.get("encoding", "base64") != "base64"
+                        or not isinstance(obj.get("content"), str)):
+                    return dict(readme_hash=None)
+                try:
+                    raw = base64.b64decode("".join(obj["content"].split()), validate=True)
+                except ValueError:
+                    return dict(readme_hash=None)
+                return dict(readme_hash=readme_hash(raw.decode("utf8", "replace")))
+
+            doc = extra("/readme", _decode_readme)
+            row.update(readme_hash=doc.get("readme_hash"), readme_etag=doc.get("etag"))
+        return _verified(row)
+
+    def track_pypi(self, package_name, *, etag=None):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", package_name) or ".." in package_name:
+            raise ValueError("PyPI 仅核实完整的单一包名")
+        fixture = self._fixture("pypi", package_name, package_name)
+        if fixture is not None:
+            return _verified(dict(fixture, kind="library", package_name=package_name,
+                             url=f"https://pypi.org/project/{package_name}/")) if fixture else {}
+
+        def project(obj):
+            info = obj["info"]
+            return dict(name=info["name"], version=info["version"], package_name=package_name,
+                        kind="library", url=f"https://pypi.org/project/{package_name}/",
+                        license=pypi_license(info), summary=info.get("summary"),
+                        last_update=max((x.get("upload_time_iso_8601") or "" for x in obj.get("urls") or []),
+                                        default="") or None)
+
+        url = f"https://pypi.org/pypi/{package_name}/json"
+        return _verified(self._metadata("pypi", package_name, url, project, etag))
+
+    def track_npm(self, package_name, *, etag=None):
+        if not PACKAGE.fullmatch(package_name) or ".." in package_name:
+            raise ValueError("npm 包名无效")
+        fixture = self._fixture("npm", package_name, package_name)
+        url = "https://www.npmjs.com/package/" + package_name
+        if fixture is not None:
+            return _verified(dict(fixture, kind="library", package_name=package_name, url=url,
+                                  archived=bool(fixture.get("deprecated") or fixture.get("archived")))) if fixture else {}
+        endpoint = "https://registry.npmjs.org/" + quote(package_name, safe="@") + "/latest"
+        return _verified(self._metadata("npm", package_name, endpoint, lambda obj: dict(
+            name=package_name, package_name=package_name, kind="library", version=obj["version"],
+            license=obj.get("license"), deprecated=obj.get("deprecated"), archived=bool(obj.get("deprecated")),
+            description=obj.get("description"), url=url), etag))
+
+    def track_stdlib(self, ref, *, runtime_version=None):
+        from .scout import is_stdlib_url
+        if not is_stdlib_url(ref.get("url")) or ref.get("link_safe") is False:
+            return {}
+        version = re.search(r"/(\d+\.\d+)(?:/|$)", ref["url"])
+        return _verified(dict(ref, runtime_version=runtime_version, doc_version=version[1] if version else None,
+                              version=runtime_version or ref.get("version")))

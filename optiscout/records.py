@@ -86,6 +86,8 @@ def build_resume_cmd(
     opts = extract_resume_options(state, fallback_options, folder=folder)
     if command == "patrol":
         parts = [cli_prog, "patrol", _quote_arg(target or str(folder))]
+        if target:
+            parts += ["--run-dir", _quote_arg(str(folder))]
     elif command in ("scout", "report"):
         parts = [cli_prog, command, _quote_arg(str(folder))]
     elif target:
@@ -128,7 +130,9 @@ def read_events(run_dir: str | Path, after_seq: int = 0) -> list[dict]:
 def load_run_state(run_dir: str | Path) -> dict:
     folder = check_path(Path(run_dir).resolve())
     parts = {k: optional(folder / f"{k}.json") for k in ("state", "profile", "candidates", "references", "report")}
-    return dict(**parts, run_dir=str(folder), events=list(deque(event_rows(folder), maxlen=100)))
+    from .plan import list_plans
+    return dict(**parts, patrol=optional(folder / "patrol.json"), plans=list_plans(folder),
+                run_dir=str(folder), events=list(deque(event_rows(folder), maxlen=100)))
 
 
 def list_runs(cfg_or_root) -> list[dict]:

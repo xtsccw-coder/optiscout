@@ -4,7 +4,8 @@
   "roles": {
     "analyst": "fake",
     "scout": "fake",
-    "judge": "fake"
+    "judge": "fake",
+    "planner": "fake"
   },
   "backends": {
     "fake": {
@@ -192,6 +193,50 @@
               "cost": "旧脚本依赖的退出码可能改变。"
             }
           }
+        },
+        "patrol_judge": {
+          "_by_id": {
+            "*": {
+              "decision": "act",
+              "summary": "建议复查变化对现有实现的影响",
+              "problem": "现有实现需要手动维护",
+              "expected_gain": "预期减少重复逻辑，需对照测试",
+              "cost": "核对兼容性并补回归用例"
+            }
+          }
+        },
+        "planner": {
+          "title": "复核并简化示例实现",
+          "goal": "保持示例程序现有输出并简化实现",
+          "background": "main.py 存在手工处理逻辑",
+          "files": [
+            "main.py"
+          ],
+          "allowed_scope": [
+            "main.py"
+          ],
+          "rationale": "优先使用已有接口，减少维护",
+          "rejected_alternatives": [
+            "整体重写会扩大回归范围"
+          ],
+          "steps": [
+            "记录原始输出和边界行为",
+            "仅调整候选涉及的代码，保持接口不变",
+            "比较修改前后的结果"
+          ],
+          "prohibitions": [
+            "禁止修改无关文件"
+          ],
+          "problem": "手动维护重复逻辑",
+          "expected_gain": "预期减少维护工作，待验证",
+          "cost": "补充边界测试",
+          "verify_commands": [],
+          "manual_acceptance": [
+            "运行示例并比较重复数字、空输入和非法参数的输出与原版是否一致"
+          ],
+          "stop_conditions": [
+            "输出不一致时停止"
+          ]
         }
       }
     }

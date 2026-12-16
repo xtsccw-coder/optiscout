@@ -4,6 +4,7 @@ import math
 import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,38 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+@contextmanager
+def write_lock(directory, timeout=4):
+    """串行化同一目录的读改写。只在写操作使用。"""
+    directory = Path(directory).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        from .winutil import NamedMutex
+        mutex = NamedMutex("Local\\optiscout-" + digest(os.path.normcase(str(directory))))
+        try:
+            if not mutex.acquire(timeout):
+                raise TimeoutError("记录正在写入，请稍后重试")
+            yield
+        finally:
+            mutex.close()
+    else:
+        import fcntl
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            end = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise TimeoutError("记录正在写入，请稍后重试")
+                    time.sleep(.05)
+            yield
+        finally:
+            os.close(fd)
+
+
 def merge(base, patch):
     for key, value in patch.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
@@ -77,6 +110,15 @@ def validate_config(cfg):
         number(cfg[key], key, integer=True)
     for key in ("max_candidates", "max_feature_gaps"):
         number(cfg[key], key, integer=True, zero=True)
+    patrol = cfg.get("patrol")
+    if not isinstance(patrol, dict) or not isinstance(patrol.get("budget"), dict):
+        raise ValueError("patrol 和 patrol.budget 必须是对象")
+    number(patrol.get("broad_search_interval_days"), "patrol.broad_search_interval_days", integer=True)
+    number(patrol.get("max_push"), "patrol.max_push", integer=True, zero=True)
+    for key in ("max_calls", "max_input_chars"):
+        number(patrol["budget"].get(key), "patrol.budget." + key, integer=True, zero=True)
+    if type(patrol.get("notify")) is not bool:
+        raise ValueError("patrol.notify 必须为布尔值")
     number(cfg["timeout"], "timeout")
     number(cfg["baseline"]["timeout"], "baseline.timeout")
     number(cfg["backends"]["antigravity"]["min_interval_sec"], "min_interval_sec", zero=True)

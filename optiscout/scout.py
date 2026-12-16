@@ -52,8 +52,11 @@ def license_note(hit, target):
     return f"目标 {target}，参考 {license_id}，兼容性需人工确认"
 
 
-def card(candidate, answer, results, target_license):
+def card(candidate, answer, results, target_license, *, tracked_results=()):
     found = {r["url"]: r for r in results if valid_url(r.get("url"))}
+    for hit in tracked_results:
+        if hit.get("status") == "verified" and hit.get("link_safe") is not False and valid_url(hit.get("url")):
+            found.setdefault(hit["url"], hit)
     refs, issues = [], []
     proposed = answer.get("refs", [])
     if not isinstance(proposed, list):
@@ -68,12 +71,15 @@ def card(candidate, answer, results, target_license):
         kind = hit.get("kind", ref.get("kind"))
         valid = (valid_url(url) and isinstance(kind, str) and kind in KINDS and
                  (bool(hit) or (kind == "stdlib" and is_stdlib_url(url))))
+        valid = (valid and hit.get("link_safe") is not False and ref.get("link_safe") is not False
+                 and hit.get("status", "verified") == "verified")
         if not valid:
             issues.append("链接不在本次结果中或格式错误")
         obj = dict(name=hit.get("name") or ref.get("name") or "未命名", url=url, kind=kind,
                    why_relevant=ref.get("why_relevant") or "待人工比较",
-                   status="verified" if valid else "unverified")
-        for field in ("stars", "last_update", "license", "pinned_sha", "archived", "version", "repo_id", "package_name"):
+                   status="verified" if valid else "unverified", link_safe=valid)
+        for field in ("stars", "last_update", "license", "pinned_sha", "archived", "version", "repo_id", "package_name",
+                      "full_name", "default_branch", "readme_hash", "etag", "readme_etag"):
             obj[field] = hit.get(field)
         if kind == "library" and not obj["package_name"]:
             obj["package_name"] = hit.get("name")
@@ -137,7 +143,7 @@ def is_secret(item):
 
 
 def scout(profile, candidates, search, model, source, cfg, *, limit, only,
-          max_feature_gaps=5, judge_batch_size=5, progress=None):
+          max_feature_gaps=5, judge_batch_size=5, progress=None, judge_enabled=True):
     cards, seen = [], {c["id"] for c in candidates}
     context = {key: profile[key] for key in ("languages", "plugins", "license")}
     languages = set(profile["languages"])
@@ -207,14 +213,19 @@ def scout(profile, candidates, search, model, source, cfg, *, limit, only,
             matches = [r for r in rows if isinstance(r, dict) and r.get("id") == item["id"]]
             judged = matches[0] if len(matches) == 1 else {}
             result = card(item, judged, hits, profile["license"])
-            if not judged or not isinstance(judged.get("reason"), str) or not judged["reason"].strip() or "refs" not in judged:
+            if not judge_enabled:
+                reason = "未启用判定，待人工比较"
+                result.update(status="unverified", verdict="no_action", reason=reason, refs=safe_data(hits),
+                              issues=[reason])
+            elif not judged or not isinstance(judged.get("reason"), str) or not judged["reason"].strip() or "refs" not in judged:
                 result.update(status="unverified")
                 result["issues"].append("批量判定缺失、重复或格式错误" if not judged else "缺少理由或参考字段")
             cards.append(result)
             if progress:
                 progress(i, len(jobs))
-    verified_peers = [
-        dict(p, status="verified" if valid_url(p.get("url")) else "unverified", link_safe=bool(valid_url(p.get("url"))))
-        for p in peers
-    ]
+    verified_peers = []
+    for peer in peers:
+        safe = (valid_url(peer.get("url")) and peer.get("link_safe") is not False
+                and peer.get("status") == "verified")
+        verified_peers.append(dict(peer, status="verified" if safe else "unverified", link_safe=safe))
     return dict(cards=cards, competitors=verified_peers, comparisons=comparisons, feature_gaps=gaps)

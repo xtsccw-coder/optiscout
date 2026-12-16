@@ -6,6 +6,15 @@
   "max_candidates": 10,
   "max_file_bytes": 524288,
   "source_chars": 60000,
+  "patrol": {
+    "broad_search_interval_days": 7,
+    "max_push": 3,
+    "notify": false,
+    "budget": {
+      "max_calls": 20,
+      "max_input_chars": 240000
+    }
+  },
   "baseline": {
     "timeout": 120,
     "test": "",

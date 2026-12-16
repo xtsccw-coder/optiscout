@@ -201,5 +201,5 @@ class PipelineTests(LocalCase):
             self.assertNotIn(secret, (self.run_dir / name).read_text("utf8"))
 
     def test_stubs(self):
-        for name in ("plan", "improve"):
+        for name in ("improve",):
             self.assertEqual(self.invoke([name]), 0)

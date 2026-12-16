@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from .backends import Backend, repair_prompt
+from .budget import BudgetController, BudgetExceeded
 from .common import check_path, config, digest, number, prompt, read, save, validate_config
 from .privacy import Sanitizer, redact, safe_data
 from .records import event_rows, list_runs, load_run_state, optional, read_events
@@ -18,10 +19,6 @@ from .search import Search
 from .winutil import expand
 
 STAGES = ("scan", "scout", "report")
-
-
-class BudgetExceeded(RuntimeError):
-    """由调用方的预算控制器发出，保留断点，不能把未查完标为成功。"""
 
 
 @dataclass
@@ -75,18 +72,19 @@ def new_run(cfg, root):
 
 
 class Pipeline:
-    def __init__(self, options, cfg):
+    def __init__(self, options, cfg, *, budget=None):
+        self.budget = budget or BudgetController()
         args = options if isinstance(options, RunOptions) else RunOptions.from_args(options)
         self.args = self.options = args
         self.cfg = cfg
         validate_config(cfg)
-        if args.command not in (*STAGES, "run", "probe"):
+        if args.command not in (*STAGES, "run", "probe", "patrol", "plan"):
             raise ValueError("该命令尚未开放")
         self.limit = args.max_candidates if args.max_candidates is not None else cfg["max_candidates"]
         number(self.limit, "max_candidates", integer=True, zero=True)
         if args.timeout is not None:
             number(args.timeout, "timeout")
-        existing = args.command in ("scout", "report")
+        existing = args.command in ("scout", "report", "plan")
         if args.command != "probe":
             if args.target is None or not str(args.target).strip():
                 raise ValueError("运行目录不能为空" if existing else "目标目录不能为空")
@@ -108,6 +106,8 @@ class Pipeline:
             self.state = read(state_path)
             if (self.state.get("kind") == "probe") != (args.command == "probe"):
                 raise ValueError("试查和项目运行必须使用不同目录")
+            if args.command != "plan" and (self.state.get("kind") == "patrol") != (args.command == "patrol"):
+                raise ValueError("巡逻与普通运行必须使用不同目录")
             self.state.pop("schema_version")
             if root and str(root) != self.state["target"]:
                 raise ValueError("运行目录对应了不同的目标")
@@ -141,7 +141,7 @@ class Pipeline:
         self.state.setdefault("head", None)
         self.state.setdefault("project_key", None)
         self.state.setdefault("tamper_warning", None)
-        self.state.setdefault("kind", "probe" if args.command == "probe" else "run")
+        self.state.setdefault("kind", args.command if args.command in ("probe", "patrol") else "run")
         saved_opts = self.state.get("run_options") if isinstance(self.state.get("run_options"), dict) else {}
         # 续跑已记录为 offline=True 的运行目录时，即便通过 Python API 直接续跑也绝不静默升级为真实执行
         if state_path.is_file() and saved_opts.get("offline") is True and not args.offline:
@@ -265,6 +265,7 @@ class Pipeline:
         return result
 
     def invoke(self, backend, role, message):
+        self.budget.reserve(message)
         if role == "web":
             with tempfile.TemporaryDirectory(prefix="optiscout-web-") as tmp:
                 work = Path(tmp).resolve()
@@ -289,7 +290,7 @@ class Pipeline:
         return self.guarded_call(backend, message, work, role)
 
     def model(self, role, data):
-        mapped = {"compare": "judge", "web": "scout"}.get(role, role)
+        mapped = {"compare": "judge", "patrol_judge": "judge", "web": "scout"}.get(role, role)
         name = self.cfg["roles"][mapped]
         message = prompt(role, data)
         self.serial += 1
@@ -333,7 +334,9 @@ class Pipeline:
 
     def scan(self):
         cfg = self.cfg
-        p, source = profile(self.root, cfg, self.folder)
+        records = Path(expand(cfg["record_root"])).resolve()
+        exclude = records if records != self.root and self.folder.is_relative_to(records) else self.folder
+        p, source = profile(self.root, cfg, exclude)
         if self.args.baseline and not self.args.dry_run and not self.args.offline:
             commands = dict(cfg["baseline"])
             for k in ("test", "bench", "timeout"):
@@ -381,11 +384,14 @@ class Pipeline:
         snippets = read(folder / "scan_input.json")["snippets"]
         sanitizer = Sanitizer(self.root, self.cfg, p["git"]["remotes"])
         search = Search(self.cfg["search"], self.folder, sanitizer, self.model, self.args.offline,
-                        self.args.dry_run, self.cfg["roles"]["scout"] == "fake", self.search_event)
+                        self.args.dry_run, self.cfg["roles"]["scout"] == "fake", self.search_event,
+                        record_root=self.cfg["record_root"], project_key=p["project_key"])
         try:
             refs = scout(p, selected, search, self.model, snippets, self.cfg["search"],
                          limit=self.limit, only=self.scope, max_feature_gaps=self.cfg["max_feature_gaps"],
-                         judge_batch_size=self.cfg["judge_batch_size"], progress=self.progress)
+                         judge_batch_size=self.cfg["judge_batch_size"], progress=self.progress,
+                         judge_enabled=not self.args.dry_run and self.cfg["roles"]["judge"] != "none"
+                         and (not self.args.offline or self.cfg["roles"]["judge"] == "fake"))
         finally:
             retained = [q for q in old_queries if q["target"] not in ("project", self.scope)]
             self.emit("queries", "查询净化记录（仅本地）", dict(queries=retained + search.queries))
@@ -435,7 +441,7 @@ class Pipeline:
             raise ValueError("试查需要指定后端和查询词")
         search = Search(self.cfg["search"], self.folder, Sanitizer(self.root, self.cfg, extract_remotes(self.root)),
                         self.model, self.args.offline, self.args.dry_run, self.cfg["roles"]["scout"] == "fake",
-                        self.search_event)
+                        self.search_event, record_root=self.cfg["record_root"])
         try:
             hits = search.query(provider, query, "probe")
         finally:
@@ -486,8 +492,8 @@ class Pipeline:
                 try:
                     upstream = self.input_state if self.args.command != "run" else self.state
                     if stage in ("report", "scout") and upstream["stages"].get("scan", {}).get("status") != "done":
-                        if stage == "report" and upstream.get("preview_of"):
-                            raise ValueError("preview/ 仅用于预演查询和提示词预览，请对原运行目录执行 report")
+                        if upstream.get("preview_of"):
+                            raise ValueError(f"preview/ 仅用于预演查询和提示词预览，请对原运行目录 {upstream['preview_of']} 执行 {stage}")
                         raise ValueError("请先完成 scan 画像与候选复核")
                     getattr(self, stage)()
                 except (Exception, KeyboardInterrupt) as exc:
