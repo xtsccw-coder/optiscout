@@ -17,7 +17,9 @@ from unittest.mock import patch
 from optiscout.autoconfig import build_local_config, ensure_local_config
 from optiscout.cli import error_info, main, normalize_argv
 from optiscout.common import ROOT, merge, read, save, validate_config
+from optiscout.patrol import dismiss_change, run_patrol
 from optiscout.pipeline import BudgetExceeded, RunOptions, run_pipeline
+from optiscout.plan import approve_plan, plan as create_plan, reject_plan
 from optiscout.records import build_resume_cmd, extract_resume_options, list_runs
 from optiscout.report import build_report_data, link as md_link
 from optiscout.webui import APP_ID, PanelServer, _after_window, _normalize_ref, _resolve_initial_run, panel_url, ping
@@ -112,7 +114,7 @@ class CliUsabilityTests(LocalCase):
         cfg_patch.pop("schema_version", None)
         cfg_patch["record_root"] = str(self.records)
         save(self.cfg_path, **cfg_patch)
-        for name in ("optiscout.search.get_json", "optiscout.search.run_process",
+        for name in ("optiscout.search.get_json", "optiscout.search.fetch_json", "optiscout.search.run_process",
                      "optiscout.backends.run_process", "optiscout.backends.magpie"):
             obj = patch(name, side_effect=AssertionError("禁止实际联网或启动模型"))
             obj.start()
@@ -292,7 +294,7 @@ class CliUsabilityTests(LocalCase):
 class AutoConfigTests(LocalCase):
     def setUp(self):
         super().setUp()
-        for name in ("optiscout.search.get_json", "optiscout.search.run_process",
+        for name in ("optiscout.search.get_json", "optiscout.search.fetch_json", "optiscout.search.run_process",
                      "optiscout.backends.run_process", "optiscout.backends.magpie"):
             obj = patch(name, side_effect=AssertionError("禁止实际联网或启动模型"))
             obj.start()
@@ -422,7 +424,7 @@ class WebUiTests(LocalCase):
         self.records = self.work / "records"
         self.cfg["record_root"] = str(self.records)
         self.run_dir = self.records / "2026-12-17_031000_sample_project"
-        for name in ("optiscout.search.get_json", "optiscout.search.run_process",
+        for name in ("optiscout.search.get_json", "optiscout.search.fetch_json", "optiscout.search.run_process",
                      "optiscout.backends.run_process", "optiscout.backends.magpie"):
             obj = patch(name, side_effect=AssertionError("禁止实际联网或启动模型"))
             obj.start()
@@ -582,9 +584,10 @@ class WebUiTests(LocalCase):
         self.assertTrue(leg["simulated"])
         self.assertTrue(leg["report"]["simulated"])
 
-        # S3 + M7: 续跑命令保留 --offline，缺 status 或 javascript: 外链严格 link_safe=False
+        # S3 + M7: 续跑命令保留 --offline，缺 status 或 javascript: 外链严格 link_safe=False；batch2_ready 全解锁
         _, _, raw_run = self._get(f"/api/run?id={urllib.parse.quote(self.run_dir.name)}")
         view = json.loads(raw_run)
+        self.assertEqual(view["batch2_ready"], {"plan": True, "patrol": True, "approve": True})
         self.assertIn("--offline", view["resume_cmd"])
         self.assertFalse(view["patrol"]["changes"][0]["ref"]["link_safe"])
         self.assertFalse(view["patrol"]["changes"][1]["ref"]["link_safe"])
@@ -677,6 +680,671 @@ class WebUiTests(LocalCase):
             code_id, _, raw_id = self._get("/api/runs")
         self.assertEqual(code_id, 200)
         self.assertIn("warning", json.loads(raw_id))
+
+    def test_batch2_end_to_end_patrol_plan_approve_reject_drift_and_readonly(self):
+        # 端到端由真实第二批离线引擎生成 patrol / plan / approve / reject / dismiss / 漂移失效并喂入只读 WebUI
+        b2_target = self.work / "b2_project"
+        shutil.copytree(FIX / "sample_project", b2_target)
+        cfg = json.loads(json.dumps(self.cfg))
+        cfg_file = self.work / "b2_cfg.json"
+        save(cfg_file, **cfg)
+
+        # 1) 首次巡逻建基线（不推送提醒）
+        init_res = run_patrol(
+            RunOptions(command="patrol", target=str(b2_target), offline=True, config=str(cfg_file)),
+            cfg,
+        )
+        self.assertTrue(init_res["ok"], init_res.get("error"))
+        init_id = Path(init_res["run_dir"]).name
+        code, _, raw_init = self._get(f"/api/run?id={urllib.parse.quote(init_id)}")
+        self.assertEqual(code, 200)
+        init_view = json.loads(raw_init)
+        self.assertEqual(init_view["kind"], "patrol")
+        self.assertTrue(init_view["patrol"]["is_initial_baseline"])
+        self.assertFalse(init_view["patrol"]["incomplete"])
+        self.assertEqual(init_view["patrol"]["changes"], [])
+
+        # 2) 依赖版本升级 + 预算 0 -> 未查完（绝不报“无变化”，提供带 --run-dir 的巡逻续跑命令）
+        cfg["search"]["fixtures"]["pypi"]["tenacity"][0]["version"] = "2.0"
+        save(cfg_file, **cfg)
+        partial_dir = self.records / "2026-12-17_041500_patrol_b2"
+        partial_res = run_patrol(
+            RunOptions(command="patrol", target=str(b2_target), run_dir=str(partial_dir), offline=True, config=str(cfg_file)),
+            cfg,
+            max_calls=0,
+        )
+        self.assertEqual(partial_res["status"], "partial")
+        _, _, raw_part = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}")
+        part_view = json.loads(raw_part)
+        self.assertEqual(part_view["status"], "partial")
+        self.assertTrue(part_view["patrol"]["incomplete"])
+        self.assertNotIn("无变化", part_view["patrol"]["summary"])
+        self.assertIn("optiscout patrol", part_view["resume_cmd"])
+        self.assertIn("--run-dir", part_view["resume_cmd"])
+        self.assertIn("--offline", part_view["resume_cmd"])
+        for ch in part_view["patrol"]["changes"]:
+            self.assertEqual(ch["next_cmd"], "")
+            self.assertEqual(ch["dismiss_cmd"], "")
+
+        # 3) 断点续跑完成巡逻 -> P01 act 变化 + 已核实链接 + 真实 plan/dismiss 命令
+        done_res = run_patrol(
+            RunOptions(command="patrol", target=str(b2_target), run_dir=str(partial_dir), offline=True, config=str(cfg_file)),
+            cfg,
+            max_calls=2,
+        )
+        self.assertTrue(done_res["ok"], done_res.get("error"))
+        _, _, raw_done = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}")
+        done_view = json.loads(raw_done)
+        self.assertEqual(done_view["status"], "done")
+        self.assertFalse(done_view["patrol"]["incomplete"])
+        p01 = done_view["patrol"]["changes"][0]
+        self.assertEqual(p01["id"], "P01")
+        self.assertEqual(p01["decision"], "act")
+        self.assertTrue(p01["ref"]["link_safe"])
+        self.assertIn("--from-patrol P01", p01["next_cmd"])
+        self.assertIn("dismiss P01", p01["dismiss_cmd"])
+        self.assertEqual(done_view["files"]["patrol_md"], "patrol.md")
+
+        # 4) 从 P01 生成真实任务书 -> pending -> approve -> approved -> reject -> rejected -> approve -> 漂移 stale
+        doc = create_plan(partial_dir, from_patrol="P01", cfg=cfg)
+        pid = doc["id"]
+        _, _, raw_p1 = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}")
+        v_p1 = json.loads(raw_p1)
+        pl = v_p1["plans"][0]
+        self.assertEqual(pl["id"], pid)
+        self.assertEqual(pl["status"], "pending")
+        self.assertEqual(pl["effective_status"], "pending")
+        self.assertEqual(pl["patrol_change_id"], "P01")
+        self.assertIn(f"optiscout approve {pid} --run-dir", pl["approve_cmd"])
+        self.assertIn(f"optiscout reject {pid}", pl["reject_cmd"])
+        self.assertTrue(all(r["link_safe"] for r in pl["refs"]))
+        stamp_pending = v_p1["stamp"]
+
+        # 批准后 plan_approvals.json 触发 stamp 变化，WebUI 实时展示 approved 且可读任务书和账本
+        approve_plan(partial_dir, pid)
+        _, _, raw_p2 = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}&stamp={urllib.parse.quote(stamp_pending)}")
+        v_p2 = json.loads(raw_p2)
+        self.assertNotIn("unchanged", v_p2)
+        self.assertEqual(v_p2["plans"][0]["status"], "approved")
+        self.assertTrue(bool(v_p2["plans"][0]["decided_at"]))
+        self.assertEqual(v_p2["files"]["plan_approvals_json"], "plan_approvals.json")
+        code_md, _, _ = self._get(f"/api/file?id={urllib.parse.quote(partial_dir.name)}&path={urllib.parse.quote(pl['md_file'])}")
+        self.assertEqual(code_md, 200)
+        code_ap, _, _ = self._get(f"/api/file?id={urllib.parse.quote(partial_dir.name)}&path=plan_approvals.json")
+        self.assertEqual(code_ap, 200)
+
+        # 驳回后展示 rejected 与驳回理由
+        reject_plan(partial_dir, pid, "先补单测")
+        _, _, raw_p3 = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}")
+        v_p3 = json.loads(raw_p3)
+        self.assertEqual(v_p3["plans"][0]["status"], "rejected")
+        self.assertEqual(v_p3["plans"][0]["reject_reason"], "先补单测")
+        self.assertEqual(v_p3["plans"][0]["stale_reason"], "")
+
+        # L3: 重新批准后修改目标项目文件 -> 即使带旧 stamp，2 秒轮询也能即时感知基线漂移 stale
+        approve_plan(partial_dir, pid)
+        _, _, raw_ok = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}")
+        stamp_approved = json.loads(raw_ok)["stamp"]
+        (b2_target / "main.py").write_text("print('drifted')\n", encoding="utf-8")
+        _, _, raw_p4 = self._get(
+            f"/api/run?id={urllib.parse.quote(partial_dir.name)}&stamp={urllib.parse.quote(stamp_approved)}"
+        )
+        v_p4 = json.loads(raw_p4)
+        self.assertNotIn("unchanged", v_p4)
+        self.assertEqual(v_p4["plans"][0]["status"], "stale")
+        self.assertIn("基线已漂移", v_p4["plans"][0]["stale_reason"])
+        self.assertTrue(v_p4["plans"][0]["can_approve"])
+        self.assertIn(f"optiscout approve {pid}", v_p4["plans"][0]["approve_cmd"])
+
+        # M7: 在删除 .md 之前复制 .md 完整的独立样本测试 tamper_warning（绝不借缺 .md 过关！）
+        tamper_dir = self.records / "2026-12-17_041600_tampered_b2"
+        shutil.copytree(partial_dir, tamper_dir)
+        self.assertTrue((tamper_dir / pl["md_file"]).is_file())
+        t_state = read(tamper_dir / "state.json")
+        t_state.pop("schema_version", None)
+        t_state["tamper_warning"] = {"changed": ["main.py"]}
+        save(tamper_dir / "state.json", **t_state)
+        _, _, raw_tam = self._get(f"/api/run?id={urllib.parse.quote(tamper_dir.name)}")
+        v_tam = json.loads(raw_tam)
+        self.assertTrue(v_tam["tamper_warning"])
+        self.assertEqual(v_tam["patrol"]["changes"][0]["next_cmd"], "")
+        self.assertEqual(v_tam["patrol"]["changes"][0]["dismiss_cmd"], "")
+        self.assertEqual(v_tam["plans"][0]["md_file"], pl["md_file"])
+        self.assertFalse(v_tam["plans"][0]["can_approve"])
+        self.assertEqual(v_tam["plans"][0]["approve_cmd"], "")
+
+        # M2 + L4: 复制运行目录后重建命令指向当前目录，且驳回命令用自然中文“暂不需要”（绝不出现 <理由>）
+        copied_dir = self.records / "2026-12-17_041650_copied_patrol"
+        shutil.copytree(partial_dir, copied_dir)
+        _, _, raw_cp = self._get(f"/api/run?id={urllib.parse.quote(copied_dir.name)}")
+        v_cp = json.loads(raw_cp)
+        p01_cp = v_cp["patrol"]["changes"][0]
+        self.assertIn(str(copied_dir), p01_cp["next_cmd"])
+        self.assertNotIn(str(partial_dir), p01_cp["next_cmd"])
+        self.assertIn(str(copied_dir), p01_cp["dismiss_cmd"])
+        self.assertNotIn(str(partial_dir), p01_cp["dismiss_cmd"])
+        self.assertIn('"暂不需要"', p01_cp["dismiss_cmd"])
+        self.assertNotIn("<理由>", p01_cp["dismiss_cmd"])
+
+        # B2-L2 + M3: 缺失 .md 时不展示无法成功的 approve_cmd，仍保留可执行的 reject_cmd
+        (partial_dir / pl["md_file"]).unlink()
+        _, _, raw_p5 = self._get(f"/api/run?id={urllib.parse.quote(partial_dir.name)}")
+        v_p5 = json.loads(raw_p5)
+        self.assertEqual(v_p5["plans"][0]["status"], "stale")
+        self.assertFalse(v_p5["plans"][0]["can_approve"])
+        self.assertTrue(v_p5["plans"][0]["can_reject"])
+        self.assertEqual(v_p5["plans"][0]["approve_cmd"], "")
+        self.assertIn(f"optiscout reject {pid}", v_p5["plans"][0]["reject_cmd"])
+
+        # 5) 驳回巡逻变化 P01 -> 展示 dismissed + dismiss_reason，清空不再可用的定方案与驳回按钮；
+        #    M3: 来源已驳回的计划即使 .md 存在也不可批准（can_approve=False）
+        dismiss_change("P01", "暂不升级", cfg=cfg, run_dir=copied_dir)
+        _, _, raw_dis = self._get(f"/api/run?id={urllib.parse.quote(copied_dir.name)}")
+        v_dis = json.loads(raw_dis)
+        p01_dis = v_dis["patrol"]["changes"][0]
+        self.assertTrue(p01_dis["dismissed"])
+        self.assertEqual(p01_dis["dismiss_reason"], "暂不升级")
+        self.assertEqual(p01_dis["next_cmd"], "")
+        self.assertEqual(p01_dis["dismiss_cmd"], "")
+        self.assertEqual(v_dis["plans"][0]["status"], "stale")
+        self.assertFalse(v_dis["plans"][0]["can_approve"])
+        self.assertEqual(v_dis["plans"][0]["approve_cmd"], "")
+        self.assertTrue(v_dis["plans"][0]["can_reject"])
+
+        # L2: patrol_checkpoint.json 纳入右栏文件映射并可读
+        self.assertEqual(v_dis["files"]["patrol_checkpoint_json"], "patrol_checkpoint.json")
+        code_cp, _, _ = self._get(f"/api/file?id={urllib.parse.quote(copied_dir.name)}&path=patrol_checkpoint.json")
+        self.assertEqual(code_cp, 200)
+
+        # 6) 严格只读验证：面板全部 GET + 写方法拒收期间，磁盘零新增/零改动
+        def snap():
+            return {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in self.records.rglob("*") if p.is_file()}
+        before = snap()
+        self._get("/api/runs")
+        self._get(f"/api/run?id={urllib.parse.quote(copied_dir.name)}")
+        self._get(f"/api/file?id={urllib.parse.quote(copied_dir.name)}&path=patrol.md")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("POST", f"/api/run?id={urllib.parse.quote(copied_dir.name)}")
+        self.assertEqual(conn.getresponse().status, 405)
+        conn.close()
+        self.assertEqual(snap(), before)
+
+        # 7) 确认已彻底移除前端/后端“第二批开放”禁用占位文案，且未完成提示无“无变化”字样
+        app_js = (ROOT / "optiscout" / "static" / "app.js").read_text("utf-8")
+        self.assertNotIn("第二批开放", app_js)
+        self.assertNotIn("Coming in Batch 2", app_js)
+        self.assertNotIn("无变化", app_js)
+        self.assertNotIn("no changes", app_js.lower())
+
+    def test_rework_gates_s1_s2_m1_m3_m5_m6_l1(self):
+        # S2: 离线+指定配置的普通 run 生成新巡逻命令时，必须保留 --offline 与 --config
+        cfg_file = self.work / "rework_cfg.json"
+        save(cfg_file, **self.cfg)
+        off_run = self.records / "2026-12-17_042000_offline_patrol_cmd"
+        res = run_pipeline(
+            RunOptions(target=str(self.target), run_dir=str(off_run), offline=True, config=str(cfg_file)),
+            self.cfg,
+        )
+        self.assertTrue(res["ok"])
+        _, _, raw_off = self._get(f"/api/run?id={urllib.parse.quote(off_run.name)}")
+        v_off = json.loads(raw_off)
+        self.assertIn("optiscout patrol", v_off["patrol_cmd"])
+        self.assertIn("--offline", v_off["patrol_cmd"])
+        self.assertIn("--config", v_off["patrol_cmd"])
+        self.assertIn(str(cfg_file.resolve()), v_off["patrol_cmd"])
+
+        # S1: 有有效报告但运行切回 running 时，行动卡片 next_cmd 必须清空
+        run_active = self.records / "2026-12-17_042100_running_with_report"
+        shutil.copytree(off_run, run_active)
+        st_run = read(run_active / "state.json")
+        st_run.pop("schema_version", None)
+        st_run["status"] = "running"
+        save(run_active / "state.json", **st_run)
+        _, _, raw_act = self._get(f"/api/run?id={urllib.parse.quote(run_active.name)}")
+        v_act = json.loads(raw_act)
+        self.assertEqual(v_act["status"], "running")
+        self.assertTrue(all(item["next_cmd"] == "" for item in v_act["report"]["top3"]))
+        self.assertTrue(all(item["next_cmd"] == "" for item in v_act["report"]["items"]))
+
+        # M3: 计划 JSON 截断、账本损坏、目标目录缺失均返 200+stale 且精确剥夺无法执行的命令
+        p_plan = create_plan(off_run, only="C02", cfg=self.cfg)
+        pid = p_plan["id"]
+        # (a) 计划 JSON 截断 -> can_approve=False, can_reject=False
+        trunc_dir = self.records / "2026-12-17_042200_trunc_plan"
+        shutil.copytree(off_run, trunc_dir)
+        (trunc_dir / "plans" / f"{pid}.json").write_text("{", encoding="utf-8")
+        _, _, raw_tr = self._get(f"/api/run?id={urllib.parse.quote(trunc_dir.name)}")
+        v_tr = json.loads(raw_tr)
+        self.assertEqual(v_tr["plans"][0]["status"], "stale")
+        self.assertFalse(v_tr["plans"][0]["can_approve"])
+        self.assertFalse(v_tr["plans"][0]["can_reject"])
+        self.assertEqual(v_tr["plans"][0]["approve_cmd"], "")
+        self.assertEqual(v_tr["plans"][0]["reject_cmd"], "")
+
+        # (b) 审批账本损坏 -> can_approve=False, can_reject=False
+        bad_ledger = self.records / "2026-12-17_042210_bad_ledger"
+        shutil.copytree(off_run, bad_ledger)
+        (bad_ledger / "plan_approvals.json").write_text("{broken", encoding="utf-8")
+        _, _, raw_bl = self._get(f"/api/run?id={urllib.parse.quote(bad_ledger.name)}")
+        v_bl = json.loads(raw_bl)
+        self.assertEqual(v_bl["plans"][0]["status"], "stale")
+        self.assertFalse(v_bl["plans"][0]["can_approve"])
+        self.assertFalse(v_bl["plans"][0]["can_reject"])
+
+        # (c) 目标目录缺失 -> can_approve=False（不可重批），仍可 reject
+        gone_dir = self.records / "2026-12-17_042220_missing_target"
+        shutil.copytree(off_run, gone_dir)
+        gs = read(gone_dir / "state.json")
+        gs.pop("schema_version", None)
+        gs["target"] = str(self.work / "deleted_project_xyz")
+        save(gone_dir / "state.json", **gs)
+        _, _, raw_gt = self._get(f"/api/run?id={urllib.parse.quote(gone_dir.name)}")
+        v_gt = json.loads(raw_gt)
+        self.assertEqual(v_gt["plans"][0]["status"], "stale")
+        self.assertFalse(v_gt["plans"][0]["can_approve"])
+        self.assertEqual(v_gt["plans"][0]["approve_cmd"], "")
+        self.assertTrue(v_gt["plans"][0]["can_reject"])
+
+        # M1 + M5 + M6 + L1: 巡逻 5 态（running / dry / corrupt / incomplete 去“无变化” / done + 21 修改文件真实计数）
+        # (1) 首次预演 dry patrol -> patrol_state="dry", is_initial_baseline=False
+        dry_proj = self.work / "dry_patrol_proj"
+        shutil.copytree(FIX / "sample_project", dry_proj)
+        dry_dir = self.records / "2026-12-17_042300_patrol_dry"
+        run_patrol(
+            RunOptions(command="patrol", target=str(dry_proj), run_dir=str(dry_dir), offline=True, dry_run=True, config=str(cfg_file)),
+            self.cfg,
+        )
+        _, _, raw_dry = self._get(f"/api/run?id={urllib.parse.quote(dry_dir.name)}")
+        v_dry = json.loads(raw_dry)
+        self.assertEqual(v_dry["patrol"]["patrol_state"], "dry")
+        self.assertFalse(v_dry["patrol"]["is_initial_baseline"])
+        self.assertIn("--dry-run", v_dry["patrol_cmd"])
+
+        # (2) 巡逻 running -> patrol_state="running", incomplete=False
+        prun_dir = self.records / "2026-12-17_042310_patrol_running"
+        shutil.copytree(dry_dir, prun_dir)
+        prs = read(prun_dir / "state.json")
+        prs.pop("schema_version", None)
+        prs.update(status="running", dry=False, incomplete=True)
+        prs["stages"]["patrol"]["status"] = "running"
+        save(prun_dir / "state.json", **prs)
+        _, _, raw_pr = self._get(f"/api/run?id={urllib.parse.quote(prun_dir.name)}")
+        v_pr = json.loads(raw_pr)
+        self.assertEqual(v_pr["patrol"]["patrol_state"], "running")
+        self.assertFalse(v_pr["patrol"]["incomplete"])
+
+        # (3) 巡逻已完成但 patrol.json 截断 -> patrol_state="corrupt"（绝不误显正常完成）
+        pcor_dir = self.records / "2026-12-17_042320_patrol_corrupt"
+        shutil.copytree(dry_dir, pcor_dir)
+        pcs = read(pcor_dir / "state.json")
+        pcs.pop("schema_version", None)
+        pcs.update(status="done", dry=False, incomplete=False)
+        save(pcor_dir / "state.json", **pcs)
+        (pcor_dir / "patrol.json").write_text("{truncated", encoding="utf-8")
+        _, _, raw_pc = self._get(f"/api/run?id={urllib.parse.quote(pcor_dir.name)}")
+        v_pc = json.loads(raw_pc)
+        self.assertEqual(v_pc["patrol"]["patrol_state"], "corrupt")
+        self.assertTrue(v_pc["patrol"]["patrol_corrupt"])
+
+        # (4) M1 缺 status 不给 plan 命令 + M6 incomplete 清洗条目摘要中的“无变化” + L1 21 修改文件保留真实总数
+        pmix_dir = self.records / "2026-12-17_042330_patrol_m1_m6_l1"
+        shutil.copytree(dry_dir, pmix_dir)
+        pms = read(pmix_dir / "state.json")
+        pms.pop("schema_version", None)
+        pms.update(status="done", dry=False, incomplete=False)
+        save(pmix_dir / "state.json", **pms)
+        save(
+            pmix_dir / "patrol.json",
+            baseline_run=str(pmix_dir),
+            is_initial_baseline=False,
+            incomplete=False,
+            summary="发现 1 条待核实变化",
+            project_changes={
+                "head_changed": True,
+                "deps_changed": False,
+                "added": [],
+                "modified": [f"f{i}.py" for i in range(21)],
+                "deleted": [],
+            },
+            changes=[{
+                "id": "P01",
+                "decision": "act",
+                "change_type": "new_version",
+                "candidate_id": "C03",
+                "candidate_key": "k",
+                "ref_uid": "pypi:tenacity",
+                "title": "缺 status 字段的变化",
+                "summary": "测试缺 status",
+                "candidate": {"id": "C03", "stable_key": "k", "status": "verified"},
+                "card": {"id": "C03", "status": "verified", "refs": []},
+                "ref": {"name": "tenacity", "url": "https://pypi.org/project/tenacity/", "status": "verified"},
+            }],
+        )
+        _, _, raw_pm = self._get(f"/api/run?id={urllib.parse.quote(pmix_dir.name)}")
+        v_pm = json.loads(raw_pm)
+        # M1: 缺失 status 时绝不生成 plan --from-patrol
+        self.assertEqual(v_pm["patrol"]["changes"][0]["next_cmd"], "")
+        # L1: 列表截断至 20 但 modified_count 保留真实 21
+        self.assertEqual(len(v_pm["patrol"]["project_changes"]["modified"]), 20)
+        self.assertEqual(v_pm["patrol"]["project_changes"]["modified_count"], 21)
+
+        # M6: incomplete=True 的真实未查完巡逻，连条目摘要与顶层 summary 的“无变化”一并清洗
+        pms_part = read(pmix_dir / "state.json")
+        pms_part.pop("schema_version", None)
+        pms_part.update(status="partial", incomplete=True)
+        save(pmix_dir / "state.json", **pms_part)
+        save(
+            pmix_dir / "patrol.json",
+            baseline_run=str(pmix_dir),
+            is_initial_baseline=False,
+            incomplete=True,
+            summary="局部无变化",
+            changes=[{
+                "id": "P01",
+                "decision": "watch",
+                "change_type": "new_version",
+                "title": "条目无变化提示",
+                "summary": "本项无变化 / no changes",
+            }],
+        )
+        _, _, raw_m6 = self._get(f"/api/run?id={urllib.parse.quote(pmix_dir.name)}")
+        v_m6 = json.loads(raw_m6)
+        self.assertEqual(v_m6["patrol"]["patrol_state"], "incomplete")
+        self.assertNotIn("无变化", v_m6["patrol"]["summary"])
+        self.assertNotIn("无变化", v_m6["patrol"]["changes"][0]["summary"])
+        self.assertNotIn("no changes", v_m6["patrol"]["changes"][0]["summary"].lower())
+
+    def test_app_js_s1_drawer_and_running_tamper_transitions(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("未安装 node，跳过离线 JS 抽屉状态切换测试")
+        script = r"""
+const fs = require("node:fs");
+const vm = require("node:vm");
+const code = fs.readFileSync(process.argv[1], "utf8");
+function makeEl(id = "") {
+  const attrs = {}, classes = new Set();
+  return {
+    id, innerHTML: "", textContent: "", value: "", hidden: false, dataset: {},
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c) },
+    setAttribute: (k, v) => { attrs[k] = String(v); }, getAttribute: (k) => attrs[k],
+    addEventListener: () => {}, querySelector: () => makeEl(), querySelectorAll: () => [],
+  };
+}
+const els = Object.fromEntries(["projFilter","runs","runSel","head","stepper","banner","tabs","view","rail","toast","scrim","drawer","drawerHead","drawerTabs","drawerBody","conn","q"].map((k) => [k, makeEl(k)]));
+const listeners = {}, intervals = [];
+const item = {
+  id: "C02", title: "去重", category: "performance", category_label: "性能",
+  verdict: "adapt_implementation", verdict_label: "借鉴实现", status: "verified",
+  impact: { level: "high" }, effort: "low", risk: "med",
+  problem: "慢", expected_gain: "快", cost: "低", locations: ["main.py:1"],
+  evidence: "x", verify: "pytest", reason: "ok", issues: [], refs: [], next_cmd: 'optiscout plan "R" --only C02',
+};
+let cur = {
+  id: "r1", stamp: "s1", kind: "run", project_name: "demo", target: "T", created: "2026-12-17T05:00:00",
+  status: "done", stages: { scan: { status: "done" }, scout: { status: "done" }, report: { status: "done" } },
+  progress: {}, simulated: false, dry: false, tamper_warning: false,
+  resume_cmd: 'optiscout run "T" --run-dir "R"', patrol_cmd: 'optiscout patrol "T" --offline',
+  state: { status: "done", incomplete: false }, events: [], profile: { languages: {} },
+  report: { summary: "ok", counts: { total: 1 }, items: [item], top3: [item], adopt_libraries: [], competitors: [], unverified: [], rejected: [] },
+  patrol: { available: false, patrol_state: "none", changes: [] }, plans: [], files: {},
+};
+vm.runInNewContext(code, {
+  console, encodeURIComponent, decodeURIComponent, JSON, Set, Map, Math, Number, String, Boolean, Array, Object, RegExp, Error, AbortController,
+  localStorage: { getItem: () => null, setItem: () => {} }, navigator: { language: "zh-CN" },
+  location: { hash: "#run=r1" }, history: { replaceState: () => {} },
+  setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn, ms) => (intervals.push({ fn, ms }), intervals.length),
+  fetch: async (url) => ({
+    ok: true, status: 200,
+    json: async () => url.startsWith("/api/runs")
+      ? { runs: [{ id: "r1", project_key: "p", project_name: "demo", target: "T", created: "2026-12-17T05:00:00", status: cur.status, kind: "run", has_report: !!cur.report }], projects: [] }
+      : cur,
+  }),
+  document: { title: "", documentElement: { dataset: {}, lang: "zh-CN" }, querySelector: (s) => (s.startsWith("#") ? els[s.slice(1)] : makeEl()), querySelectorAll: () => [], addEventListener: (ev, fn) => { listeners[ev] = fn; } },
+  window: { addEventListener: () => {} },
+});
+(async () => {
+  await new Promise((r) => setTimeout(r, 30));
+  if (!els.view.innerHTML.includes('data-act="copy"')) throw new Error("done card missing copy");
+  listeners.click({ target: { closest: () => ({ disabled: false, dataset: { act: "item", id: "C02" } }) } });
+  if (!els.drawer.classList.contains("open") || !els.drawerBody.innerHTML.includes('data-act="copy"')) throw new Error("done drawer missing copy");
+  cur = { ...cur, stamp: "s2", status: "running", state: { status: "running", incomplete: false } };
+  await intervals[1].fn();
+  if (els.view.innerHTML.includes('data-act="copy"') || els.drawerBody.innerHTML.includes('data-act="copy"')) throw new Error("running leaked copy");
+  cur = { ...cur, stamp: "s3", status: "done", tamper_warning: true, tamper_detail: { changed: ["main.py"] }, state: { status: "done", incomplete: false, tamper_warning: { changed: ["main.py"] } } };
+  await intervals[1].fn();
+  if (els.view.innerHTML.includes('data-act="copy"') || els.drawerBody.innerHTML.includes('data-act="copy"')) throw new Error("tamper leaked copy");
+  cur = { ...cur, stamp: "s4", report: null };
+  await intervals[1].fn();
+  if (els.drawer.classList.contains("open")) throw new Error("stale drawer not closed");
+  cur = { ...cur, stamp: "s5", status: "partial", tamper_warning: false, error: { message: "\u5c40\u90e8\u65e0\u53d8\u5316 / no changes" }, state: { status: "partial", incomplete: true } };
+  await intervals[1].fn();
+  if (els.banner.innerHTML.includes("\u65e0\u53d8\u5316") || els.banner.innerHTML.toLowerCase().includes("no changes")) throw new Error("partial banner leaked no-change text");
+  console.log("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        proc = subprocess.run(
+            [node, "-e", script, str(ROOT / "optiscout" / "static" / "app.js")],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK")
+
+    def test_r2_rework_s1_m1_m2_m3_m4_l1_l2(self):
+        # 逐项覆盖第 2 轮复审全部 7 处收口点（R2-S1、R2-M1..M4、R2-L1..L2）
+        r2_proj = self.work / "r2_project"
+        shutil.copytree(FIX / "sample_project", r2_proj)
+        cfg_file = self.work / "r2_cfg.json"
+        save(cfg_file, **self.cfg)
+        base_run = self.records / "2026-12-17_053000_r2_base"
+        res = run_pipeline(
+            RunOptions(target=str(r2_proj), run_dir=str(base_run), offline=True, config=str(cfg_file)),
+            self.cfg,
+        )
+        self.assertTrue(res["ok"])
+        p_doc = create_plan(base_run, only="C02", cfg=self.cfg)
+        pid = p_doc["id"]
+        approve_plan(base_run, pid)
+
+        # R2-S1: 目标 .git stat 抛出 PermissionError 时，带/不带 stamp 的 /api/run 均绝不返 500
+        _, _, raw_st = self._get(f"/api/run?id={urllib.parse.quote(base_run.name)}")
+        old_stamp = json.loads(raw_st)["stamp"]
+        orig_stat = Path.stat
+        git_path = r2_proj / ".git"
+        def deny_git_stat(path_self, *args, **kwargs):
+            if path_self == git_path:
+                raise PermissionError("git stat denied")
+            return orig_stat(path_self, *args, **kwargs)
+        with patch.object(Path, "stat", deny_git_stat):
+            c1, _, _ = self._get(f"/api/run?id={urllib.parse.quote(base_run.name)}")
+            c2, _, _ = self._get(
+                f"/api/run?id={urllib.parse.quote(base_run.name)}&stamp={urllib.parse.quote(old_stamp)}"
+            )
+        self.assertEqual(c1, 200)
+        self.assertEqual(c2, 200)
+
+        # R2-M1: (a) 账本缺 schema_version -> approve/reject 全禁
+        no_ver_ledger = self.records / "2026-12-17_053010_r2_m1_ledger"
+        shutil.copytree(base_run, no_ver_ledger)
+        ld = json.loads((no_ver_ledger / "plan_approvals.json").read_text("utf-8"))
+        ld.pop("schema_version", None)
+        (no_ver_ledger / "plan_approvals.json").write_text(json.dumps(ld), encoding="utf-8")
+        _, _, raw_l = self._get(f"/api/run?id={urllib.parse.quote(no_ver_ledger.name)}")
+        pl_l = json.loads(raw_l)["plans"][0]
+        self.assertEqual(pl_l["status"], "stale")
+        self.assertFalse(pl_l["can_approve"])
+        self.assertFalse(pl_l["can_reject"])
+
+        # R2-M1: (b) 计划 schema_version=2 -> approve/reject 全禁
+        bad_ver_plan = self.records / "2026-12-17_053020_r2_m1_ver2"
+        shutil.copytree(base_run, bad_ver_plan)
+        pfile = bad_ver_plan / "plans" / f"{pid}.json"
+        pd = json.loads(pfile.read_text("utf-8"))
+        pd["schema_version"] = 2
+        pfile.write_text(json.dumps(pd), encoding="utf-8")
+        _, _, raw_v2 = self._get(f"/api/run?id={urllib.parse.quote(bad_ver_plan.name)}")
+        pl_v2 = json.loads(raw_v2)["plans"][0]
+        self.assertEqual(pl_v2["status"], "stale")
+        self.assertFalse(pl_v2["can_approve"])
+        self.assertFalse(pl_v2["can_reject"])
+
+        # R2-M1: (c) 计划缺 patrol_change_id 必填键 -> 禁 approve
+        no_pcid = self.records / "2026-12-17_053030_r2_m1_nopcid"
+        shutil.copytree(base_run, no_pcid)
+        pfile2 = no_pcid / "plans" / f"{pid}.json"
+        pd2 = json.loads(pfile2.read_text("utf-8"))
+        pd2.pop("patrol_change_id", None)
+        pfile2.write_text(json.dumps(pd2), encoding="utf-8")
+        _, _, raw_np = self._get(f"/api/run?id={urllib.parse.quote(no_pcid.name)}")
+        self.assertFalse(json.loads(raw_np)["plans"][0]["can_approve"])
+
+        # R2-M1: (d) 目标 main.py 无读权限 -> 禁 approve；(e) 任务书 .md 无读权限 -> approve/reject 全禁
+        orig_open = Path.open
+        target_main = (r2_proj / "main.py").resolve()
+        def deny_main_open(path_self, *args, **kwargs):
+            if path_self.resolve() == target_main:
+                raise PermissionError("main.py denied")
+            return orig_open(path_self, *args, **kwargs)
+        with patch.object(Path, "open", deny_main_open):
+            _, _, raw_dm = self._get(f"/api/run?id={urllib.parse.quote(base_run.name)}")
+        self.assertFalse(json.loads(raw_dm)["plans"][0]["can_approve"])
+
+        plan_md = (base_run / p_doc["md_file"]).resolve()
+        def deny_md_open(path_self, *args, **kwargs):
+            if path_self.resolve() == plan_md:
+                raise PermissionError("md denied")
+            return orig_open(path_self, *args, **kwargs)
+        with patch.object(Path, "open", deny_md_open):
+            _, _, raw_dmd = self._get(f"/api/run?id={urllib.parse.quote(base_run.name)}")
+        pl_dmd = json.loads(raw_dmd)["plans"][0]
+        self.assertEqual(pl_dmd["status"], "stale")
+        self.assertFalse(pl_dmd["can_approve"])
+        self.assertFalse(pl_dmd["can_reject"])
+
+        # R2-M2 + R2-M3: 巡逻来源严格校验（缺 decision / 缺 state.status / card.refs=null）+ 坏结构 patrol.json（{}/字符串 changes）+ done/incomplete 矛盾态
+        p_dir = self.records / "2026-12-17_053100_r2_patrol_edges"
+        run_patrol(RunOptions(command="patrol", target=str(r2_proj), run_dir=str(p_dir), offline=True, config=str(cfg_file)), self.cfg)
+        # (a) 变化缺 decision、card.refs=null -> next_cmd 必须为空
+        save(
+            p_dir / "patrol.json",
+            baseline_run=str(p_dir),
+            is_initial_baseline=False,
+            incomplete=False,
+            summary="测试来源校验",
+            changes=[
+                {
+                    "id": "P01", "status": "verified", "change_type": "new_version",
+                    "candidate_id": "C01", "candidate_key": "k1", "ref_uid": "local",
+                    "title": "缺 decision", "summary": "s",
+                    "candidate": {"id": "C01", "stable_key": "k1", "status": "verified"},
+                    "card": {"id": "C01", "status": "verified", "refs": []},
+                },
+                {
+                    "id": "P02", "status": "verified", "decision": "act", "change_type": "new_version",
+                    "candidate_id": "C02", "candidate_key": "k2", "ref_uid": "local",
+                    "title": "card.refs 为 null", "summary": "s",
+                    "candidate": {"id": "C02", "stable_key": "k2", "status": "verified"},
+                    "card": {"id": "C02", "status": "verified", "refs": None},
+                },
+            ],
+        )
+        _, _, raw_m2 = self._get(f"/api/run?id={urllib.parse.quote(p_dir.name)}")
+        chs_m2 = json.loads(raw_m2)["patrol"]["changes"]
+        self.assertEqual(chs_m2[0]["next_cmd"], "")
+        self.assertEqual(chs_m2[1]["next_cmd"], "")
+
+        # (b) state.status 缺失但 stages.patrol.status=done -> 不给 plan/dismiss
+        p_nost = self.records / "2026-12-17_053110_r2_m2_nostatus"
+        shutil.copytree(p_dir, p_nost)
+        st_no = json.loads((p_nost / "state.json").read_text("utf-8"))
+        st_no.pop("status", None)
+        (p_nost / "state.json").write_text(json.dumps(st_no), encoding="utf-8")
+        save(
+            p_nost / "patrol.json",
+            baseline_run=str(p_nost), is_initial_baseline=False, incomplete=False, summary="s",
+            changes=[{
+                "id": "P01", "status": "verified", "decision": "act", "change_type": "new_version",
+                "candidate_id": "C01", "candidate_key": "k1", "ref_uid": "local",
+                "title": "t", "summary": "s",
+                "candidate": {"id": "C01", "stable_key": "k1", "status": "verified"},
+                "card": {"id": "C01", "status": "verified", "refs": []},
+            }],
+        )
+        _, _, raw_ns = self._get(f"/api/run?id={urllib.parse.quote(p_nost.name)}")
+        self.assertEqual(json.loads(raw_ns)["patrol"]["changes"][0]["next_cmd"], "")
+        self.assertEqual(json.loads(raw_ns)["patrol"]["changes"][0]["dismiss_cmd"], "")
+
+        # (c) R2-M3: patrol.json={} 或 changes="bad" 必须归 corrupt，绝不判 done
+        for label, payload in (("empty", {}), ("bad_changes", {"schema_version": 1, "incomplete": False, "changes": "bad", "summary": ""})):
+            p_bad = self.records / f"2026-12-17_053120_r2_m3_{label}"
+            shutil.copytree(p_dir, p_bad)
+            (p_bad / "patrol.json").write_text(json.dumps(payload), encoding="utf-8")
+            _, _, raw_b = self._get(f"/api/run?id={urllib.parse.quote(p_bad.name)}")
+            self.assertEqual(json.loads(raw_b)["patrol"]["patrol_state"], "corrupt", label)
+
+        # (d) R2-M3: state.status="done" 与 patrol.json.incomplete=True 矛盾态 -> corrupt 且 resume_cmd 为空
+        p_contra = self.records / "2026-12-17_053130_r2_m3_contra"
+        shutil.copytree(p_dir, p_contra)
+        save(p_contra / "patrol.json", baseline_run=str(p_contra), is_initial_baseline=False, incomplete=True, summary="未完", changes=[])
+        _, _, raw_ct = self._get(f"/api/run?id={urllib.parse.quote(p_contra.name)}")
+        v_ct = json.loads(raw_ct)
+        self.assertEqual(v_ct["patrol"]["patrol_state"], "corrupt")
+        self.assertEqual(v_ct["resume_cmd"], "")
+
+        # R2-M4: 复制运行目录后，展示层报告 markdown 与 rejected 同步指向新目录/清空旧命令，且不改磁盘原文件
+        copied_rep = self.records / "2026-12-17_053200_r2_m4_copied"
+        shutil.copytree(base_run, copied_rep)
+        orig_disk_md = (copied_rep / "report.md").read_text("utf-8")
+        _, _, raw_m4 = self._get(f"/api/run?id={urllib.parse.quote(copied_rep.name)}")
+        rep_m4 = json.loads(raw_m4)["report"]
+        self.assertIn(str(copied_rep), rep_m4["markdown"])
+        self.assertNotIn(str(base_run), rep_m4["markdown"])
+        for rej in rep_m4.get("rejected", []):
+            self.assertEqual(rej.get("next_cmd", ""), "")
+        self.assertEqual((copied_rep / "report.md").read_text("utf-8"), orig_disk_md)
+
+        # R2-L1: 超过 50 个目标文件（55 个）时修改第 55 个文件，带旧 stamp 仍能即时感知变化（不返 unchanged=true）
+        many_proj = self.work / "many_files_proj"
+        shutil.copytree(FIX / "sample_project", many_proj)
+        extra_files = []
+        for idx in range(55):
+            fn = f"mod_{idx:02}.py"
+            (many_proj / fn).write_text(f"X = {idx}\n", encoding="utf-8")
+            extra_files.append(fn)
+        many_run = self.records / "2026-12-17_053300_r2_l1_many"
+        many_cfg = json.loads(json.dumps(self.cfg))
+        many_cfg["backends"]["fake"]["script"]["planner"]["files"] = ["main.py"] + extra_files
+        many_cfg["backends"]["fake"]["script"]["planner"]["allowed_scope"] = ["main.py"] + extra_files
+        run_pipeline(RunOptions(target=str(many_proj), run_dir=str(many_run), offline=True, config=str(cfg_file)), many_cfg)
+        mp = create_plan(many_run, only="C02", cfg=many_cfg)
+        approve_plan(many_run, mp["id"])
+        _, _, raw_m1 = self._get(f"/api/run?id={urllib.parse.quote(many_run.name)}")
+        st_m1 = json.loads(raw_m1)["stamp"]
+        (many_proj / extra_files[-1]).write_text("X = 9999\n", encoding="utf-8")
+        _, _, raw_m2_l1 = self._get(
+            f"/api/run?id={urllib.parse.quote(many_run.name)}&stamp={urllib.parse.quote(st_m1)}"
+        )
+        v_l1 = json.loads(raw_m2_l1)
+        self.assertNotIn("unchanged", v_l1)
+        self.assertEqual(v_l1["plans"][0]["status"], "stale")
+
+        # R2-L2: partial 横幅动态 error.message 中的“无变化 / no changes”被后端+前端双层净化
+        p_err = self.records / "2026-12-17_053400_r2_l2_err"
+        shutil.copytree(p_dir, p_err)
+        st_e = read(p_err / "state.json")
+        st_e.pop("schema_version", None)
+        st_e["status"] = "partial"
+        st_e["incomplete"] = True
+        st_e["error"] = {"type": "BudgetExceeded", "message": "局部无变化 / no changes"}
+        save(p_err / "state.json", **st_e)
+        _, _, raw_l2 = self._get(f"/api/run?id={urllib.parse.quote(p_err.name)}")
+        v_l2 = json.loads(raw_l2)
+        self.assertNotIn("无变化", v_l2["error"]["message"])
+        self.assertNotIn("no changes", v_l2["error"]["message"].lower())
 
     def test_no_gosanke_import(self):
         for rel in ("optiscout/autoconfig.py", "optiscout/webui.py", "optiscout/cli.py", "optiscout_ui.pyw"):

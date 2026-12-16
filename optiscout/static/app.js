@@ -19,33 +19,43 @@
       kind_run: "侦察", kind_patrol: "巡逻",
       sim_title: "演示数据提示", sim_body: "本次运行使用了模拟后端或离线测试数据，仅作流程展示，不能作为真实调研结论。",
       tamper_title: "只读保护报警：目标目录发生变动", tamper_body: "侦察期间检测到目标项目文件改动，本次结果已作废，已保留现场且未自动回滚。",
-      partial_title: "本次未查完（已保留断点进度）", partial_tip: "达到预算上限或手动中断，绝不是“无变化”。复制下面命令可从断点继续：",
+      partial_title: "本次未查完（已保留断点进度）", partial_tip: "达到预算上限或手动中断，检查尚未查完，结果待核实。复制下面命令可从断点继续：",
       failed_title: "运行中断或失败", failed_tip: "已保留已完成阶段的记录，可直接复制命令续跑：",
       pending_plans_title: "有待审批的改进方案", pending_plans_tip: "本面板严格只读，请在终端核对并执行白名单批准命令。",
+      broken_plans_title: "有失效需修复的方案", broken_plans_tip: "部分方案因任务书缺失、文件损坏、目标目录缺失或来源变更无法直接批准，请修复或重新生成方案。",
       hero_kicker: "一句话结论", kpi_total: "候选总数", kpi_replace: "可直接换库", kpi_adapt: "值得借鉴", kpi_unverified: "未核实/待确认",
       top3_title: "最值得做的 3 件事", top3_sub: "按影响、风险与投入排序，每条答齐三问",
       no_top3: "本次暂无已核实且建议立即推进的优化项。",
       badge_replace: "别自己写了，用现成库", badge_gpl: "GPL/AGPL 只借思路，禁止照抄", badge_archived: "仓库已归档",
-      batch2_tag: "第二批开放", batch2_tip: "该命令将在第二批后端完成后启用",
       q_prob: "现在哪里不好", q_gain: "换了能好多少", q_cost: "代价是什么",
       adopt_title: "别自己写了，用现成库", rest_title: "其余已核实建议", unverified_title: "未核实 / 待人工确认", rejected_title: "已评估暂不处理",
-      copy: "复制命令", copied: "已复制到剪贴板", detail: "查看证据与详情", view_plan_md: "查看完整任务书",
+      copy: "复制命令", copied: "已复制到剪贴板", detail: "查看证据与详情", view_plan_md: "查看完整任务书", view_patrol_md: "查看巡逻报告",
       unverified_link: "链接未核实",
       progress_title: "实时侦察事件流", progress_empty: "尚无 events.jsonl 事件记录（旧版本运行或尚未开始）。",
       comp_title: "同类项目对比", comp_empty: "本次未取得已核实的同类项目结果。", gap_title: "从竞品发现的功能差距",
-      patrol_title: "巡逻变化跟踪", patrol_empty_title: "巡逻模式（第二批开放）",
-      patrol_empty_body: "巡逻模式会持续跟踪已收录库的新版本、归档、许可证变更及源码改动，无实质变化时零模型调用。",
+      patrol_title: "巡逻变化跟踪", patrol_empty_title: "暂无巡逻记录",
+      patrol_empty_body: "巡逻模式会持续跟踪已收录库的新版本、归档、许可证变更及源码改动，无实质变化时零模型调用。复制下面命令即可启动巡逻：",
+      patrol_running_title: "巡逻进行中", patrol_running_body: "正在比对项目快照与已跟踪参考，完成后会自动刷新变化列表。",
+      patrol_dry_title: "巡逻预演模式", patrol_dry_body: "本次仅预演巡逻流程，未推进巡逻基线，也未推送提醒。",
+      patrol_corrupt_title: "巡逻结果缺失或已损坏", patrol_corrupt_body: "patrol.json 缺失或格式损坏，无法读取本次巡逻结论，请检查运行目录或重新巡逻。",
       patrol_init: "本次为首次建立基线，按规矩不推送提醒，后续巡逻将只报告实质变化。",
       patrol_init_empty: "首次基线已建立，后续运行 patrol 将对比实质变化。",
-      patrol_incomplete: "巡逻预算耗尽未查完，当前列表为部分结果，绝不视为“无变化”。",
-      patrol_incomplete_empty: "本次巡逻因预算或中断未能检查完毕，不能判定为“无变化”，请续跑完成剩余检查。",
+      patrol_incomplete: "巡逻尚未查完，当前仅为部分结果，基线未推进，结果待核实。",
+      patrol_incomplete_empty: "本次巡逻尚未查完，结果待核实，请使用续跑命令完成剩余检查。",
       patrol_done_empty: "本次巡逻已完成，未发现需要提醒的新变化。",
       patrol_act: "建议立即处理（act）", patrol_watch: "持续关注（watch）", patrol_dismissed: "已驳回 / 忽略",
-      plan_title: "方案与白名单审批", plan_empty_title: "当前运行还没有生成改进方案（第二批开放）",
-      plan_empty_body: "第二批开放 `optiscout plan` 后，生成的自包含任务书与白名单审批状态会自动展示在这里。",
+      patrol_delta_title: "项目侧变化", patrol_readme_note: "README 功能段变化仅供复核，不单独提醒。",
+      patrol_actions_note: "本次为巡逻运行，请前往「巡逻变化」标签查看变化详情与行动命令。", patrol_go_tab: "前往巡逻变化",
+      plan_cmd_label: "定方案", dismiss_cmd_label: "驳回变化",
+      change_types: { new_version: "新版本", new_release: "新版本", stdlib_feature: "标准库新特性", archived: "仓库归档", license_changed: "许可证变更", stale_maintenance: "长期未维护", new_reference: "新发现参考", evidence_changed: "本地证据变化", new_candidate: "新增候选", dependency_changed: "依赖变化" },
+      plan_title: "方案与白名单审批", plan_empty_title: "当前运行还没有生成改进方案",
+      plan_empty_body: "在「行动清单」或「巡逻变化」卡片中复制 `optiscout plan` 命令生成自包含任务书后，审批状态会自动展示在这里。",
       plan_stale: "原批准已失效（计划改动或基线漂移），必须重新审查并批准。",
-      plan_status: { draft: "待审批", approved: "已批准", rejected: "已驳回", stale: "已失效" },
-      approve_cmd: "批准命令", reject_cmd: "驳回命令",
+      plan_stale_unapprovable: "该方案已失效且当前无法批准，请修复问题或重新生成方案。",
+      plan_rejected_note: "该方案已驳回",
+      plan_status: { pending: "待审批", draft: "待审批", approved: "已批准", rejected: "已驳回", stale: "已失效" },
+      approve_cmd: "批准命令", reapprove_cmd: "重新批准", reject_cmd: "驳回命令",
+      plan_manual: "人工验收", plan_prohibitions: "禁止事项", plan_source_patrol: "来自巡逻", plan_source_cand: "来自候选",
       rail_profile: "项目画像", rail_lang: "语言分布", rail_risks: "许可证与维护警示", rail_files: "原始记录文件",
       f_files: "文本文件", f_lines: "代码行数", f_license: "项目许可", f_git: "Git 基线", f_dirty: "工作区",
       dirty_yes: "有未提交改动", dirty_no: "干净", dirty_unk: "未知",
@@ -69,33 +79,43 @@
       kind_run: "Scout", kind_patrol: "Patrol",
       sim_title: "Simulated Data", sim_body: "This run used mock backends or offline fixtures and is for preview only.",
       tamper_title: "Read-only Guard Alert: Target Modified", tamper_body: "Files changed during read-only inspection. Result invalidated; workspace left untouched.",
-      partial_title: "Incomplete Run (Checkpoint Saved)", partial_tip: "Stopped due to budget or interrupt; never treated as 'no changes'. Resume with:",
+      partial_title: "Incomplete Run (Checkpoint Saved)", partial_tip: "Stopped due to budget limit or interrupt; inspection is incomplete and pending verification. Resume with:",
       failed_title: "Run Interrupted or Failed", failed_tip: "Completed stages are preserved. Resume with:",
       pending_plans_title: "Plans Awaiting Approval", pending_plans_tip: "This panel is strictly read-only. Copy whitelist commands to approve in terminal.",
+      broken_plans_title: "Stale Plans Requiring Repair", broken_plans_tip: "Some plans cannot be approved due to missing brief, corrupt files, missing target, or dismissed source; repair or regenerate.",
       hero_kicker: "Executive Summary", kpi_total: "Candidates", kpi_replace: "Use Library", kpi_adapt: "Adapt Idea", kpi_unverified: "Unverified",
       top3_title: "Top 3 Worth Doing", top3_sub: "Ranked by impact, risk, and effort",
       no_top3: "No verified actionable recommendations yet.",
       badge_replace: "Don't Reinvent: Use Library", badge_gpl: "GPL/AGPL: Ideas Only, No Copy", badge_archived: "Archived Repo",
-      batch2_tag: "Batch 2", batch2_tip: "Enabled when Batch 2 backend lands",
       q_prob: "What's wrong now", q_gain: "Expected gain", q_cost: "Trade-off & cost",
       adopt_title: "Ready-to-Use Libraries", rest_title: "Other Verified Suggestions", unverified_title: "Unverified / Needs Check", rejected_title: "No Action",
-      copy: "Copy", copied: "Copied to clipboard", detail: "Evidence & Details", view_plan_md: "View Plan Brief",
+      copy: "Copy", copied: "Copied to clipboard", detail: "Evidence & Details", view_plan_md: "View Plan Brief", view_patrol_md: "View Patrol Report",
       unverified_link: "Unverified URL",
       progress_title: "Live Event Stream", progress_empty: "No events.jsonl entries recorded.",
       comp_title: "Competitor Comparison", comp_empty: "No verified competitors found.", gap_title: "Feature Gaps from Competitors",
-      patrol_title: "Patrol Changes", patrol_empty_title: "Patrol Mode (Coming in Batch 2)",
-      patrol_empty_body: "Patrol tracks new library releases, archival, license changes, and local edits with zero model calls when unchanged.",
+      patrol_title: "Patrol Changes", patrol_empty_title: "No Patrol Records Yet",
+      patrol_empty_body: "Patrol tracks new library releases, archival, license changes, and local edits with zero model calls when unchanged. Copy the command below to start:",
+      patrol_running_title: "Patrol In Progress", patrol_running_body: "Comparing project snapshot and tracked references; results will appear automatically when finished.",
+      patrol_dry_title: "Patrol Dry Run", patrol_dry_body: "Preview run only; patrol baseline was not advanced and no notifications were emitted.",
+      patrol_corrupt_title: "Patrol Data Missing or Corrupt", patrol_corrupt_body: "patrol.json is missing or truncated; cannot load patrol findings. Inspect the run folder or re-run patrol.",
       patrol_init: "Initial baseline run: notifications suppressed by design.",
       patrol_init_empty: "Initial baseline recorded; subsequent patrol runs will compare against it.",
-      patrol_incomplete: "Patrol stopped on budget limit; results are partial, not 'no changes'.",
-      patrol_incomplete_empty: "Patrol did not finish; cannot conclude 'no changes'. Resume to complete.",
+      patrol_incomplete: "Patrol is incomplete; results are partial, baseline was not advanced, and findings remain pending verification.",
+      patrol_incomplete_empty: "Patrol did not finish and findings remain pending verification. Use the resume command to complete.",
       patrol_done_empty: "Patrol finished with no actionable changes.",
       patrol_act: "Actionable (act)", patrol_watch: "Watchlist (watch)", patrol_dismissed: "Dismissed / Ignored",
-      plan_title: "Plans & Whitelist Approval", plan_empty_title: "No Plans Generated Yet (Coming in Batch 2)",
-      plan_empty_body: "Once Batch 2 enables `optiscout plan`, generated briefs and approval states appear here.",
+      patrol_delta_title: "Project Changes", patrol_readme_note: "README section changes are advisory only and not pushed separately.",
+      patrol_actions_note: "This is a patrol run. Open the Patrol tab to inspect detected changes and commands.", patrol_go_tab: "Open Patrol Tab",
+      plan_cmd_label: "Create Plan", dismiss_cmd_label: "Dismiss",
+      change_types: { new_version: "New Version", new_release: "New Release", stdlib_feature: "Stdlib Feature", archived: "Archived", license_changed: "License Changed", stale_maintenance: "Stale Upkeep", new_reference: "New Reference", evidence_changed: "Evidence Changed", new_candidate: "New Candidate", dependency_changed: "Dependency Changed" },
+      plan_title: "Plans & Whitelist Approval", plan_empty_title: "No Plans Generated Yet",
+      plan_empty_body: "Copy an `optiscout plan` command from Actions or Patrol cards to generate a self-contained brief; approval status will appear here.",
       plan_stale: "Approval invalidated (plan edited or baseline drifted); re-approval required.",
-      plan_status: { draft: "Pending", approved: "Approved", rejected: "Rejected", stale: "Stale" },
-      approve_cmd: "Approve", reject_cmd: "Reject",
+      plan_stale_unapprovable: "This plan is stale and cannot currently be approved; repair or regenerate it.",
+      plan_rejected_note: "Plan rejected",
+      plan_status: { pending: "Pending", draft: "Pending", approved: "Approved", rejected: "Rejected", stale: "Stale" },
+      approve_cmd: "Approve", reapprove_cmd: "Re-approve", reject_cmd: "Reject",
+      plan_manual: "Manual Acceptance", plan_prohibitions: "Prohibitions", plan_source_patrol: "From Patrol", plan_source_cand: "From Candidate",
       rail_profile: "Project Profile", rail_lang: "Languages", rail_risks: "License & Upkeep Alerts", rail_files: "Raw Files",
       f_files: "Text files", f_lines: "Lines", f_license: "License", f_git: "Git HEAD", f_dirty: "Worktree",
       dirty_yes: "Dirty", dirty_no: "Clean", dirty_unk: "Unknown",
@@ -125,7 +145,7 @@
   const S = {
     runs: [], projects: [], current: H.run || "", requestedRun: H.run || "", missingRequested: "",
     projFilter: "", filter: "",
-    view: null, stamp: "", sig: "", tab: H.tab || "actions",
+    view: null, stamp: "", sig: "", tab: H.tab || "actions", explicitTab: !!H.tab,
     drawer: null, drawerSeq: 0, conn: true, fails: 0, polling: false, reqId: 0, loadError: "",
   };
 
@@ -275,7 +295,7 @@
     box.innerHTML = list.length ? list.map((r) => {
       const kCls = r.kind === "patrol" ? "patrol" : "";
       const kLbl = r.kind === "patrol" ? T("kind_patrol") : T("kind_run");
-      const meta = [mdhm(r.created), T(`st_${r.status}`), r.has_report && r.replace_count ? `${r.replace_count} 可换库` : r.has_report && r.total_count ? `${r.verified_count}/${r.total_count}` : ""].filter(Boolean).join(" · ");
+      const meta = [mdhm(r.created), T(`st_${r.status}`), r.has_report && r.replace_count ? `${r.replace_count} 可换库` : r.has_report && r.total_count ? `${r.verified_count}/${r.total_count}` : "", r.plans_count ? `${r.plans_count} 方案` : ""].filter(Boolean).join(" · ");
       return `<button class="run-item ${r.id === S.current ? "active" : ""}" data-act="select" data-id="${esc(r.id)}">
         <i class="dot st-${esc(r.status)}"></i>
         <span class="run-main">
@@ -337,18 +357,29 @@
     const tag = opt.tag ? `<span class="chip">${esc(opt.tag)}</span>` : "";
     const btnCls = opt.primary && !disabled ? "btn primary" : "btn";
     const btn = disabled
-      ? `<button class="${btnCls}" disabled title="${esc(opt.tip || T("batch2_tip"))}">${esc(label || T("copy"))}</button>`
+      ? `<button class="${btnCls}" disabled${opt.tip ? ` title="${esc(opt.tip)}"` : ""}>${esc(label || T("copy"))}</button>`
       : `<button class="${btnCls}" data-act="copy" data-copy="${esc(cmd)}">${esc(label || T("copy"))}</button>`;
     return `<div class="cmd-row"><code>${esc(cmd)}</code>${tag}${btn}${opt.extra || ""}</div>`;
   }
 
+  function canRunActions(v) {
+    // S1 统一操作门禁：必须已完成、未中断且无只读变动警报
+    return !!(v && v.status === "done" && !v.tamper_warning && !(v.state && v.state.incomplete));
+  }
+
+  function canPlanItem(v, item) {
+    return !!(canRunActions(v) && item && item.next_cmd && item.status === "verified" && item.verdict !== "no_action");
+  }
+
+  function scrubIncomplete(s) {
+    return String(s ?? "").replace(/\u65e0\u53d8\u5316|\u6ca1\u6709\u53d8\u5316|\u6682\u65e0\u53d8\u5316|\bno\s+changes?\b/gi, "尚未查完，结果待核实");
+  }
+
   function renderResumeControl(v) {
-    // N7：集中门禁——存在变动警报或正在运行时绝不展示续跑按钮；未开放的巡逻续跑保持禁用
+    // 集中门禁：存在只读变动警报、正在运行、或已完成巡逻矛盾态时绝不展示续跑按钮
     if (!v || !v.resume_cmd || v.tamper_warning || v.status === "running") return "";
-    if (v.kind === "patrol" && !(v.batch2_ready && v.batch2_ready.patrol)) {
-      return cmdRow(v.resume_cmd, `${T("copy")}（${T("batch2_tag")}）`, { disabled: true });
-    }
-    return cmdRow(v.resume_cmd);
+    if (v.kind === "patrol" && v.state && v.state.status === "done") return "";
+    return cmdRow(v.resume_cmd, T("copy"), { primary: true });
   }
 
   function renderBanner(v) {
@@ -358,16 +389,22 @@
       out.push(`<div class="banner bad"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("tamper_title"))}</b><p>${esc(T("tamper_body"))}${files ? `（涉及：${esc(files)}）` : ""}</p></div></div>`);
     }
     if (v.status === "partial") {
-      out.push(`<div class="banner warn"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("partial_title"))}</b><p>${esc((v.error && v.error.message) || T("partial_tip"))}</p>${renderResumeControl(v)}</div></div>`);
+      const partMsg = scrubIncomplete((v.error && v.error.message) || T("partial_tip"));
+      out.push(`<div class="banner warn"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("partial_title"))}</b><p>${esc(partMsg)}</p>${renderResumeControl(v)}</div></div>`);
     } else if (v.status === "failed") {
       out.push(`<div class="banner bad"><div class="banner-icon">✕</div><div class="banner-body"><b>${esc(T("failed_title"))}</b><p>${esc((v.error && v.error.message) || T("failed_tip"))}</p>${renderResumeControl(v)}</div></div>`);
     }
     if (v.simulated) {
       out.push(`<div class="banner info"><div class="banner-icon">i</div><div class="banner-body"><b>${esc(T("sim_title"))}</b><p>${esc(T("sim_body"))}</p></div></div>`);
     }
-    const pendingPlans = (v.plans || []).filter((p) => p.status === "draft" || p.status === "stale");
-    if (pendingPlans.length) {
-      out.push(`<div class="banner warn"><div class="banner-icon">P</div><div class="banner-body"><b>${esc(T("pending_plans_title"))}（${pendingPlans.length}）</b><p>${esc(T("pending_plans_tip"))}</p></div></div>`);
+    // M4：严格区分“可审批方案”与“已失效需修复（不可直接批准）方案”
+    const approvablePlans = (v.plans || []).filter((p) => (p.status === "pending" || p.status === "draft" || p.status === "stale") && !!p.approve_cmd);
+    const brokenPlans = (v.plans || []).filter((p) => p.status === "stale" && !p.approve_cmd);
+    if (approvablePlans.length) {
+      out.push(`<div class="banner warn"><div class="banner-icon">P</div><div class="banner-body"><b>${esc(T("pending_plans_title"))}（${approvablePlans.length}）</b><p>${esc(T("pending_plans_tip"))}</p></div></div>`);
+    }
+    if (brokenPlans.length) {
+      out.push(`<div class="banner bad"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("broken_plans_title"))}（${brokenPlans.length}）</b><p>${esc(T("broken_plans_tip"))}</p></div></div>`);
     }
     $("#banner").innerHTML = out.join("");
   }
@@ -413,8 +450,11 @@
     const gpl = item.has_gpl_warning ? `<span class="badge-gpl">${esc(T("badge_gpl"))}</span>` : "";
     const archived = (item.refs || []).some((r) => r.archived) ? `<span class="chip warn">${esc(T("badge_archived"))}</span>` : "";
     const refs = (item.refs || []).length ? `<div class="refs-strip">${item.refs.map(renderRefPill).join("")}</div>` : "";
-    const planReady = !!(v && v.batch2_ready && v.batch2_ready.plan);
+    const canPlan = canPlanItem(v, item);
     const detailBtn = `<button class="btn" data-act="item" data-id="${esc(item.id)}">${esc(T("detail"))}</button>`;
+    const footer = canPlan
+      ? cmdRow(item.next_cmd, T("copy"), { primary: true, extra: detailBtn })
+      : `<div class="cmd-row" style="justify-content:flex-end">${detailBtn}</div>`;
     return `<article class="acard ${vCls} ${item.has_gpl_warning ? "has-gpl" : ""}">
       <div class="acard-head">
         <span class="rank-no">${String(rankIdx).padStart(2, "0")}</span>
@@ -430,13 +470,16 @@
         <div class="tri-box q-cost"><div class="k">${esc(T("q_cost"))}</div><div class="v">${esc(item.cost || "待确认")}</div></div>
       </div>
       ${refs}
-      ${cmdRow(item.next_cmd || "", planReady ? T("copy") : `${T("copy")}（${T("batch2_tag")}）`, { primary: planReady, disabled: !planReady, extra: detailBtn })}
+      ${footer}
     </article>`;
   }
 
   function renderActionsTab(v) {
     const r = v.report;
     if (!r) {
+      if (v.kind === "patrol") {
+        return `<div class="slot-empty"><h3>${esc(T("kind_patrol"))} · ${esc(T(`st_${v.status}`))}</h3><p>${esc(T("patrol_actions_note"))}</p><button class="btn primary" data-act="tab" data-tab="patrol">${esc(T("patrol_go_tab"))}</button></div>`;
+      }
       return `<div class="slot-empty"><h3>${esc(T(`st_${v.status}`))}</h3><p>${esc(v.status === "running" ? "正在收集画像与参考方案，完成后会自动展示结论与 Top 3 行动卡片。" : "当前尚未生成有效报告（可能仅执行了 scan 或重跑了上游阶段），请继续运行 scout / report 后刷新查看。")}</p>${renderResumeControl(v)}</div>`;
     }
     const c = r.counts || {};
@@ -513,76 +556,155 @@
 
   function renderPatrolTab(v) {
     const p = v.patrol || {};
-    const patrolReady = !!(v && v.batch2_ready && v.batch2_ready.patrol);
-    const planReady = !!(v && v.batch2_ready && v.batch2_ready.plan);
-    if (!p.available) {
-      return `<div class="slot-empty"><h3>${esc(T("patrol_empty_title"))}</h3><p>${esc(T("patrol_empty_body"))}</p>${cmdRow(v.patrol_cmd, patrolReady ? T("copy") : `${T("copy")}（${T("batch2_tag")}）`, { disabled: !patrolReady })}</div>`;
+    const pState = p.patrol_state || (p.available ? (p.incomplete ? "incomplete" : "done") : "none");
+    if (!p.available || pState === "none") {
+      const startCmd = (v.patrol_cmd && !v.tamper_warning && v.status !== "running")
+        ? cmdRow(v.patrol_cmd, T("copy"), { primary: true })
+        : "";
+      return `<div class="slot-empty"><h3>${esc(T("patrol_empty_title"))}</h3><p>${esc(T("patrol_empty_body"))}</p>${startCmd}</div>`;
     }
     const banners = [];
-    if (p.is_initial_baseline) banners.push(`<div class="banner info"><div class="banner-icon">i</div><div class="banner-body"><b>首次基线</b><p>${esc(T("patrol_init"))}</p></div></div>`);
-    if (p.incomplete) banners.push(`<div class="banner warn"><div class="banner-icon">!</div><div class="banner-body"><b>未查完</b><p>${esc(T("patrol_incomplete"))}</p>${cmdRow(v.patrol_cmd, patrolReady ? T("copy") : T("batch2_tag"), { disabled: !patrolReady })}</div></div>`);
+    // M5：严格区分 5 态（运行中 / 预演 / 数据损坏缺失 / 未查完中断 / 正常完成）
+    if (pState === "running") {
+      banners.push(`<div class="banner info"><div class="banner-icon">…</div><div class="banner-body"><b>${esc(T("patrol_running_title"))}</b><p>${esc(T("patrol_running_body"))}</p></div></div>`);
+    } else if (pState === "corrupt") {
+      banners.push(`<div class="banner bad"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("patrol_corrupt_title"))}</b><p>${esc(p.summary || T("patrol_corrupt_body"))}</p></div></div>`);
+    } else if (pState === "dry") {
+      banners.push(`<div class="banner info"><div class="banner-icon">i</div><div class="banner-body"><b>${esc(T("patrol_dry_title"))}</b><p>${esc(T("patrol_dry_body"))}</p></div></div>`);
+    } else if (pState === "incomplete") {
+      if (v.status !== "partial" && v.status !== "failed") {
+        banners.push(`<div class="banner warn"><div class="banner-icon">!</div><div class="banner-body"><b>未查完</b><p>${esc(T("patrol_incomplete"))}</p>${renderResumeControl(v)}</div></div>`);
+      }
+    } else if (p.is_initial_baseline && !v.dry) {
+      banners.push(`<div class="banner info"><div class="banner-icon">i</div><div class="banner-body"><b>首次基线</b><p>${esc(T("patrol_init"))}</p></div></div>`);
+    }
     const renderGroup = (title, rows, tone) => {
       if (!rows.length) return "";
-      return `<div class="sec-title"><h2>${esc(title)}</h2><small>${rows.length} 条</small></div><div class="action-list">${rows.map((c) => `<article class="slot-card">
-        <header><h3>${esc(c.title)}</h3><div class="chips"><span class="chip ${tone}">${esc(c.change_type || c.decision)}</span>${c.candidate_id ? `<span class="chip mono">${esc(c.candidate_id)}</span>` : ""}</div></header>
+      const allowCmds = pState === "done" && canRunActions(v) && !v.dry;
+      return `<div class="sec-title"><h2>${esc(title)}</h2><small>${rows.length} 条</small></div><div class="action-list">${rows.map((c) => {
+        const typeLbl = TM("change_types", c.change_type) || c.change_type || c.decision;
+        const deltaChip = c.change_type === "new_version" && c.previous_version && c.key_new_value
+          ? `${c.previous_version} → ${c.key_new_value}`
+          : c.change_type === "license_changed" && c.previous_license && c.key_new_value
+            ? `${c.previous_license} → ${c.key_new_value}`
+            : c.key_new_value;
+        const valTone = (c.change_type === "archived" || c.change_type === "license_changed") ? "bad" : "";
+        return `<article class="slot-card">
+        <header>
+          <div><h3>${c.id ? `${esc(c.id)} · ` : ""}${esc(c.title)}</h3></div>
+          <div class="chips"><span class="chip ${tone}">${esc(typeLbl)}</span>${deltaChip ? `<span class="chip mono ${valTone}">${esc(deltaChip)}</span>` : ""}${c.candidate_id ? `<span class="chip mono">${esc(c.candidate_id)}</span>` : ""}${c.dismissed ? '<span class="chip bad">已驳回</span>' : ""}</div>
+        </header>
         ${c.summary ? `<p>${esc(c.summary)}</p>` : ""}
+        ${c.dismissed && c.dismiss_reason ? `<p class="muted"><b>驳回理由：</b>${esc(c.dismiss_reason)}</p>` : ""}
         ${(c.problem || c.expected_gain || c.cost) ? `<div class="tri-grid">
           <div class="tri-box q-prob"><div class="k">${esc(T("q_prob"))}</div><div class="v">${esc(c.problem || "—")}</div></div>
           <div class="tri-box q-gain"><div class="k">${esc(T("q_gain"))}</div><div class="v">${esc(c.expected_gain || "—")}</div></div>
           <div class="tri-box q-cost"><div class="k">${esc(T("q_cost"))}</div><div class="v">${esc(c.cost || "—")}</div></div>
         </div>` : ""}
         ${c.ref ? `<div class="refs-strip">${renderRefPill(c.ref)}</div>` : ""}
-        ${c.next_cmd ? cmdRow(c.next_cmd, planReady ? "定方案" : T("batch2_tag"), { disabled: !planReady }) : ""}
-        ${c.dismiss_cmd && !c.dismissed ? cmdRow(c.dismiss_cmd, patrolReady ? "驳回变化" : T("batch2_tag"), { disabled: !patrolReady }) : ""}
-      </article>`).join("")}</div>`;
+        ${allowCmds && c.next_cmd ? cmdRow(c.next_cmd, T("plan_cmd_label"), { primary: c.decision === "act" }) : ""}
+        ${allowCmds && c.dismiss_cmd && !c.dismissed ? cmdRow(c.dismiss_cmd, T("dismiss_cmd_label")) : ""}
+      </article>`;
+      }).join("")}</div>`;
     };
     const changes = p.changes || [];
     const acts = changes.filter((c) => !c.dismissed && c.decision === "act");
     const watches = changes.filter((c) => !c.dismissed && c.decision === "watch");
     const dismissed = changes.filter((c) => c.dismissed || c.decision === "ignore");
-    const meta = `<div class="chips" style="margin-bottom:10px">${p.baseline_run ? `<span class="chip">基线 ${esc(p.baseline_run)}</span>` : ""}${p.last_tracked ? `<span class="chip">上次跟踪 ${esc(mdhm(p.last_tracked))}</span>` : ""}${p.last_wide_search ? `<span class="chip">上次广搜 ${esc(mdhm(p.last_wide_search))}</span>` : ""}</div>`;
+    const baseShort = p.baseline_run ? String(p.baseline_run).split(/[\\/]/).filter(Boolean).pop() : "";
+    const budget = p.budget || {};
+    const budgetChip = budget.max_calls != null ? `<span class="chip mono">预算 ${esc(budget.calls_used ?? budget.calls ?? 0)}/${esc(budget.max_calls)}</span>` : "";
+    const mdBtn = p.patrol_md ? `<button class="btn" data-act="file" data-path="${esc(p.patrol_md)}" data-title="patrol.md">${esc(T("view_patrol_md"))}</button>` : "";
+    const meta = `<div class="chips" style="margin-bottom:10px;align-items:center">${baseShort ? `<span class="chip" title="${esc(p.baseline_run)}">基线 ${esc(baseShort)}</span>` : ""}${p.last_tracked ? `<span class="chip">上次跟踪 ${esc(mdhm(p.last_tracked))}</span>` : ""}${p.last_wide_search ? `<span class="chip">上次广搜 ${esc(mdhm(p.last_wide_search))}</span>` : ""}${budgetChip}${mdBtn}</div>`;
+    const pc = p.project_changes || {};
+    const addedN = pc.added_count ?? (pc.added || []).length;
+    const modN = pc.modified_count ?? (pc.modified || []).length;
+    const delN = pc.deleted_count ?? (pc.deleted || []).length;
+    const pcParts = [];
+    if (pc.head_changed) pcParts.push('<span class="chip info">HEAD 已更新</span>');
+    if (pc.deps_changed) pcParts.push('<span class="chip warn">依赖已变更</span>');
+    if (addedN) pcParts.push(`<span class="chip ok" title="${esc((pc.added || []).join("、"))}">新增 ${esc(addedN)}</span>`);
+    if (modN) pcParts.push(`<span class="chip info" title="${esc((pc.modified || []).join("、"))}">修改 ${esc(modN)}</span>`);
+    if (delN) pcParts.push(`<span class="chip bad" title="${esc((pc.deleted || []).join("、"))}">删除 ${esc(delN)}</span>`);
+    const pcHtml = pcParts.length ? `<div class="chips" style="margin-bottom:10px"><span class="muted" style="font-size:12px">${esc(T("patrol_delta_title"))}：</span>${pcParts.join("")}</div>` : "";
+    const readmeNote = (p.readme_signals || []).length ? `<p class="muted" style="font-size:12px;margin-top:8px">${esc(T("patrol_readme_note"))}</p>` : "";
     let body;
     if (changes.length) {
       body = renderGroup(T("patrol_act"), acts, "ok") + renderGroup(T("patrol_watch"), watches, "info") + renderGroup(T("patrol_dismissed"), dismissed, "");
-    } else if (p.incomplete) {
+    } else if (pState === "running") {
+      body = `<p class="muted" style="margin-top:12px">${esc(T("patrol_running_body"))}</p>`;
+    } else if (pState === "corrupt") {
+      body = `<p class="muted" style="margin-top:12px">${esc(p.summary || T("patrol_corrupt_body"))}</p>`;
+    } else if (pState === "dry") {
+      body = `<p class="muted" style="margin-top:12px">${esc(p.summary || T("patrol_dry_body"))}</p>`;
+    } else if (pState === "incomplete") {
       body = `<p class="muted" style="margin-top:12px">${esc(T("patrol_incomplete_empty"))}</p>`;
-    } else if (p.is_initial_baseline) {
+    } else if (p.is_initial_baseline && !v.dry) {
       body = `<p class="muted" style="margin-top:12px">${esc(T("patrol_init_empty"))}</p>`;
+    } else if (!p.is_patrol_run) {
+      const startCmd = (v.patrol_cmd && !v.tamper_warning && v.status !== "running")
+        ? cmdRow(v.patrol_cmd, T("copy"), { primary: true })
+        : "";
+      body = `<div class="slot-empty" style="margin-top:12px"><p>${esc(T("patrol_empty_body"))}</p>${startCmd}</div>`;
     } else {
       body = `<p class="muted" style="margin-top:12px">${esc(p.summary || T("patrol_done_empty"))}</p>`;
     }
-    return banners.join("") + meta + body;
+    return banners.join("") + meta + pcHtml + body + readmeNote;
   }
 
   function renderPlansTab(v) {
     const plans = v.plans || [];
-    const approveReady = !!(v && v.batch2_ready && v.batch2_ready.approve);
     if (!plans.length) {
       return `<div class="slot-empty"><h3>${esc(T("plan_empty_title"))}</h3><p>${esc(T("plan_empty_body"))}</p></div>`;
     }
     return `<div class="sec-title"><h2>${esc(T("plan_title"))}</h2><small>${plans.length} 份方案</small></div><div class="action-list">${plans.map((p) => {
       const stCls = p.status === "approved" ? "ok" : p.status === "stale" || p.status === "rejected" ? "bad" : "warn";
+      const srcChip = p.patrol_change_id
+        ? `<span class="chip indigo mono">${esc(T("plan_source_patrol"))} ${esc(p.patrol_change_id)}</span>`
+        : p.candidate_id ? `<span class="chip mono">${esc(T("plan_source_cand"))} ${esc(p.candidate_id)}</span>` : "";
+      const timeChip = p.decided_at ? `<span class="chip">${esc(mdhm(p.decided_at))}</span>` : "";
+      const showTri = p.problem || p.expected_gain || p.cost;
+      const staleHead = p.approve_cmd ? T("plan_stale") : T("plan_stale_unapprovable");
+      const approveRow = canRunActions(v) && p.approve_cmd && p.status !== "approved"
+        ? cmdRow(p.approve_cmd, p.status === "stale" ? T("reapprove_cmd") : T("approve_cmd"), { primary: p.status === "pending" || p.status === "draft" || p.status === "stale" })
+        : "";
+      const rejectRow = v.status !== "running" && p.reject_cmd && p.status !== "rejected"
+        ? cmdRow(p.reject_cmd, T("reject_cmd"))
+        : "";
       return `<article class="slot-card">
         <header>
           <div><h3>${esc(p.id)} · ${esc(p.title)}</h3><div class="muted mono" style="font-size:11.5px">基线 ${esc(p.baseline_head || "无")}${p.content_digest ? ` · 指纹 ${esc(p.content_digest.slice(0, 12))}` : ""}</div></div>
-          <div class="chips"><span class="chip ${stCls} strong">${esc(TM("plan_status", p.status))}</span>${p.md_file ? `<button class="btn" data-act="file" data-path="${esc(p.md_file)}" data-title="${esc(p.id)}">${esc(T("view_plan_md"))}</button>` : ""}</div>
+          <div class="chips"><span class="chip ${stCls} strong">${esc(TM("plan_status", p.status))}</span>${srcChip}${timeChip}${p.md_file ? `<button class="btn" data-act="file" data-path="${esc(p.md_file)}" data-title="${esc(p.id)}">${esc(T("view_plan_md"))}</button>` : ""}</div>
         </header>
-        ${p.status === "stale" ? `<div class="banner bad" style="margin-top:4px"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("plan_stale"))}</b>${p.stale_reason ? `<p>${esc(p.stale_reason)}</p>` : ""}</div></div>` : ""}
+        ${p.status === "stale" ? `<div class="banner bad" style="margin-top:4px"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(staleHead)}</b>${p.stale_reason ? `<p>${esc(p.stale_reason)}</p>` : ""}</div></div>` : ""}
+        ${p.status === "rejected" ? `<div class="banner warn" style="margin-top:4px"><div class="banner-icon">✕</div><div class="banner-body"><b>${esc(T("plan_rejected_note"))}</b>${p.reject_reason ? `<p>${esc(p.reject_reason)}</p>` : ""}</div></div>` : ""}
         ${p.goal ? `<p><b>目标：</b>${esc(p.goal)}</p>` : ""}
+        ${showTri ? `<div class="tri-grid">
+          <div class="tri-box q-prob"><div class="k">${esc(T("q_prob"))}</div><div class="v">${esc(p.problem || "—")}</div></div>
+          <div class="tri-box q-gain"><div class="k">${esc(T("q_gain"))}</div><div class="v">${esc(p.expected_gain || "—")}</div></div>
+          <div class="tri-box q-cost"><div class="k">${esc(T("q_cost"))}</div><div class="v">${esc(p.cost || "—")}</div></div>
+        </div>` : ""}
         ${p.license_conclusion ? `<p><b>许可证结论：</b>${esc(p.license_conclusion)}</p>` : ""}
         ${p.files.length ? `<div class="chips">${p.files.map((f) => `<span class="chip mono">${esc(f)}</span>`).join("")}</div>` : ""}
         ${p.refs.length ? `<div class="refs-strip">${p.refs.map(renderRefPill).join("")}</div>` : ""}
         ${p.verify_commands.length ? `<p><b>验证门槛：</b><code>${esc(p.verify_commands.join(" ; "))}</code></p>` : ""}
+        ${(p.manual_acceptance || []).length ? `<p><b>${esc(T("plan_manual"))}：</b>${esc(p.manual_acceptance.join("；"))}</p>` : ""}
+        ${(p.prohibitions || []).length ? `<p><b>${esc(T("plan_prohibitions"))}：</b>${esc(p.prohibitions.join("；"))}</p>` : ""}
         ${p.stop_conditions.length ? `<p><b>STOP 条件：</b>${esc(p.stop_conditions.join("；"))}</p>` : ""}
-        ${cmdRow(p.approve_cmd, approveReady ? T("approve_cmd") : `${T("approve_cmd")}（${T("batch2_tag")}）`, { disabled: !approveReady })}
-        ${cmdRow(p.reject_cmd, approveReady ? T("reject_cmd") : `${T("reject_cmd")}（${T("batch2_tag")}）`, { disabled: !approveReady })}
+        ${approveRow}
+        ${rejectRow}
       </article>`;
     }).join("")}</div>`;
   }
 
   function renderReportTab(v) {
     const text = (v.report || {}).markdown || "";
-    if (!text) return `<div class="slot-empty"><h3>${esc(T("tab_report"))}</h3><p>当前尚未生成有效报告。</p></div>`;
+    if (!text) {
+      if (v.patrol && v.patrol.patrol_md) {
+        return `<div class="slot-empty"><h3>${esc(T("view_patrol_md"))}</h3><p>${esc(T("patrol_actions_note"))}</p><button class="btn primary" data-act="file" data-path="${esc(v.patrol.patrol_md)}" data-title="patrol.md">${esc(T("view_patrol_md"))}</button></div>`;
+      }
+      return `<div class="slot-empty"><h3>${esc(T("tab_report"))}</h3><p>当前尚未生成有效报告。</p></div>`;
+    }
     return `<div class="doc"><div class="md">${md(text, verifiedUrlSet(v))}</div></div>`;
   }
 
@@ -597,17 +719,22 @@
       <div class="legend">${langs.slice(0, 6).map(([k, d], i) => `<span><i style="background:${LANG_COLORS[i % LANG_COLORS.length]}"></i>${esc(k)} ${esc(d.lines || 0)}</span>`).join("")}</div>` : '<span class="muted">—</span>';
 
     const risks = [];
-    for (const item of ((v.report || {}).items || [])) {
-      for (const ref of (item.refs || [])) {
-        if (ref.license_level === "danger") risks.push({ bad: true, text: `${item.id} · ${ref.name}：${ref.license_risk}` });
-        else if (ref.archived || ref.maintenance_level === "danger") risks.push({ bad: false, text: `${item.id} · ${ref.name}：${ref.maintenance_risk}` });
-      }
-    }
+    const seenRisk = new Set();
+    const pushRisk = (bad, text) => { if (!seenRisk.has(text)) { seenRisk.add(text); risks.push({ bad, text }); } };
+    const scanRef = (prefix, ref) => {
+      if (!ref) return;
+      if (ref.license_level === "danger") pushRisk(true, `${prefix} · ${ref.name || "参考"}：${ref.license_risk || "GPL/AGPL 许可警示"}`);
+      else if (ref.archived || ref.maintenance_level === "danger") pushRisk(false, `${prefix} · ${ref.name || "参考"}：${ref.maintenance_risk || "仓库已归档或长期未维护"}`);
+    };
+    for (const item of ((v.report || {}).items || [])) for (const ref of (item.refs || [])) scanRef(item.id, ref);
+    for (const ch of ((v.patrol || {}).changes || [])) scanRef(ch.id || "巡逻", ch.ref);
+    for (const pl of (v.plans || [])) for (const ref of (pl.refs || [])) scanRef(pl.id, ref);
     const riskHtml = risks.length ? risks.slice(0, 8).map((rk) => `<div class="risk-item ${rk.bad ? "" : "warn"}">${esc(rk.text)}</div>`).join("") : `<p class="muted" style="font-size:12px">${esc(T("no_risks"))}</p>`;
 
     const fileEntries = [
-      ["report_md", "report.md"], ["patrol_md", "patrol.md"], ["events_jsonl", "events.jsonl"],
-      ["log_txt", "log.txt"], ["queries_json", "queries.json"], ["state_json", "state.json"],
+      ["report_md", "report.md"], ["patrol_md", "patrol.md"], ["patrol_json", "patrol.json"],
+      ["patrol_checkpoint_json", "patrol_checkpoint.json"], ["plan_approvals_json", "plan_approvals.json"],
+      ["events_jsonl", "events.jsonl"], ["log_txt", "log.txt"], ["queries_json", "queries.json"], ["state_json", "state.json"],
     ].filter(([k]) => (v.files || {})[k]);
     const filesHtml = fileEntries.map(([k, lbl]) => `<button class="file-btn" data-act="file" data-path="${esc(v.files[k])}" data-title="${esc(lbl)}"><span class="mono">${esc(lbl)}</span><span class="muted">→</span></button>`).join("");
 
@@ -670,10 +797,11 @@
 
   function renderAll() {
     if (!S.view) { closeDrawer(); renderEmpty(); return; }
-    // N7：报告失效或原候选已不存在时，自动关闭旧详情抽屉防展示过时内容
+    // S1 + N7：报告失效或原候选已不存在时关闭旧抽屉；若仍在且运行状态/警报变化则立刻同步重绘抽屉清除失效操作按钮
     if (S.drawer && S.drawer.kind === "item") {
       const items = (S.view.report && S.view.report.items) || [];
       if (!S.view.report || !items.some((x) => x.id === S.drawer.itemId)) closeDrawer();
+      else openItemDrawer(S.drawer.itemId, S.drawer.active);
     }
     renderHead(S.view);
     renderStepper(S.view);
@@ -722,10 +850,10 @@
     }
   }
 
-  function openItemDrawer(cid) {
+  function openItemDrawer(cid, activeTab = "overview") {
     const item = (((S.view || {}).report || {}).items || []).find((x) => x.id === cid);
     if (!item) return;
-    const planReady = !!(S.view && S.view.batch2_ready && S.view.batch2_ready.plan);
+    const canPlan = canPlanItem(S.view, item);
     const evHtml = item.evidence_redacted_type
       ? `<div class="risk-item">${esc(T("secret_masked", item.evidence_redacted_type))}</div>`
       : `<pre class="doc-pre">${esc(item.evidence || "无")}</pre>`;
@@ -738,7 +866,7 @@
       <div class="kv-item"><div class="k">${esc(T("f_evidence"))}</div><div class="v">${evHtml}</div></div>
       <div class="kv-item"><div class="k">${esc(T("f_verify"))}</div><div class="v">${esc(item.verify || "manual")}</div></div>
       ${(item.issues || []).length ? `<div class="kv-item"><div class="k">${esc(T("f_issues"))}</div><div class="v">${esc(item.issues.join("、"))}</div></div>` : ""}
-      ${item.next_cmd ? `<div class="kv-item"><div class="k">${esc(T("copy"))}</div><div class="v">${cmdRow(item.next_cmd, planReady ? T("copy") : T("batch2_tag"), { disabled: !planReady })}</div></div>` : ""}
+      ${canPlan ? `<div class="kv-item"><div class="k">${esc(T("plan_cmd_label"))}</div><div class="v">${cmdRow(item.next_cmd, T("copy"), { primary: true })}</div></div>` : ""}
     </div>`;
     const refsHtml = (item.refs || []).length ? `<div class="action-list">${item.refs.map((r) => `<article class="slot-card">
       <header><h3>${refLinkHtml(r)}</h3><span class="chip">${esc(r.kind || "")}</span></header>
@@ -755,7 +883,7 @@
         { id: "refs", label: `${T("d_refs")} (${(item.refs || []).length})`, html: refsHtml },
         { id: "raw", label: T("d_raw"), json: item },
       ],
-    }, "overview", { kind: "item", itemId: cid });
+    }, activeTab, { kind: "item", itemId: cid });
   }
 
   // ---------- 状态与轮询 ----------
@@ -777,7 +905,7 @@
     S.missingRequested = "";
     if (S.current !== id) {
       closeDrawer();
-      Object.assign(S, { current: id, view: null, stamp: "", sig: "", tab: tab || "actions", loadError: "" });
+      Object.assign(S, { current: id, view: null, stamp: "", sig: "", tab: tab || "actions", explicitTab: !!tab, loadError: "" });
     }
     setHash();
     renderSidebar();
@@ -798,7 +926,7 @@
           const hit = S.requestedRun;
           S.requestedRun = "";
           S.missingRequested = "";
-          selectRun(hit, S.tab);
+          selectRun(hit, S.explicitTab ? S.tab : "");
           return;
         }
         // 指定了 #run= 但当前记录目录中不存在：明确提示，绝不静默切换到其他项目
@@ -827,7 +955,12 @@
       if (stale() || d.unchanged) return;
       const sig = JSON.stringify(d);
       if (sig === S.sig) { S.stamp = d.stamp; return; }
+      const isFirstView = !S.view;
       S.view = d; S.stamp = d.stamp; S.sig = sig; S.loadError = "";
+      if (isFirstView && !S.explicitTab && d.kind === "patrol" && !d.report) {
+        S.tab = "patrol";
+        setHash();
+      }
       renderAll();
     } catch (e) {
       if (stale()) return;
@@ -855,7 +988,7 @@
     const act = a.dataset.act;
     if (act === "select") selectRun(a.dataset.id);
     else if (act === "proj") { S.projFilter = a.dataset.key || ""; renderSidebar(); }
-    else if (act === "tab") { if (!S.view) return; S.tab = a.dataset.tab; setHash(); renderTabs(S.view); renderView(); }
+    else if (act === "tab") { if (!S.view) return; S.tab = a.dataset.tab; S.explicitTab = true; setHash(); renderTabs(S.view); renderView(); }
     else if (act === "item") openItemDrawer(a.dataset.id);
     else if (act === "file") openDrawer({ title: a.dataset.title || a.dataset.path, sub: a.dataset.path, tabs: [{ id: "file", label: T("d_file"), path: a.dataset.path }] }, "file");
     else if (act === "dtab") { if (S.drawer) { S.drawer.active = a.dataset.id; renderDrawer(); } }
@@ -883,11 +1016,12 @@
     if (h.run && h.run !== S.current) {
       S.requestedRun = h.run;
       S.tab = h.tab || "actions";
+      S.explicitTab = !!h.tab;
       pollRuns();
       return;
     }
     const tab = h.tab || "actions";
-    if (tab !== S.tab && S.view) { S.tab = tab; renderTabs(S.view); renderView(); }
+    if (tab !== S.tab && S.view) { S.tab = tab; S.explicitTab = !!h.tab; renderTabs(S.view); renderView(); }
   });
 
   applyTheme(); applyI18n(); renderEmpty();

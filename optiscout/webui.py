@@ -22,9 +22,10 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .common import ROOT, check_path
+from .common import ID_RE, ROOT, VERSION, check_path, read as strict_read
+from .plan import _path as _plan_path, _source as _plan_source, _validate as _plan_validate
 from .privacy import redact, safe_data, valid_url
-from .records import build_resume_cmd, load_run_state, optional, report_is_ready
+from .records import _quote_arg, build_resume_cmd, extract_resume_options, load_run_state, optional, report_is_ready
 from .report import build_report_data
 from .winutil import expand
 
@@ -49,6 +50,8 @@ STAMP_FILES = (
     "profile.json",
     "queries.json",
     "patrol.json",
+    "patrol_checkpoint.json",
+    "plan_approvals.json",
     "log.txt",
     "report.md",
     "patrol.md",
@@ -163,9 +166,22 @@ def _normalize_ref(ref: dict) -> dict:
     return dict(ref, status=status, link_safe=link_safe)
 
 
-def _normalize_report_links(report: dict, state: dict) -> dict:
+_MD_PLAN_CMD_RE = re.compile(r"`optiscout plan [^\n`]+? --only ([A-Za-z0-9][A-Za-z0-9_-]{0,63})`")
+
+
+def _normalize_report_links(report: dict, state: dict, folder: Path | None = None) -> dict:
     report = dict(report)
     report["simulated"] = bool(report.get("simulated") or state.get("simulated"))
+    st = _obj(state)
+    state_schema_ok = type(st.get("schema_version")) is int and st.get("schema_version") == VERSION
+    can_plan_run = (
+        folder is not None
+        and state_schema_ok
+        and st.get("status") == "done"
+        and not st.get("incomplete")
+        and not st.get("tamper_warning")
+    )
+    q_folder = _quote_arg(str(folder)) if folder is not None else ""
     for list_key in ("items", "top3"):
         rows = []
         for item in _arr(report.get(list_key)):
@@ -173,8 +189,39 @@ def _normalize_report_links(report: dict, state: dict) -> dict:
                 continue
             row = dict(item)
             row["refs"] = [_normalize_ref(r) for r in _arr(item.get("refs")) if isinstance(r, dict)]
+            cid = str(row.get("id") or "")
+            if can_plan_run and ID_RE.fullmatch(cid) and row.get("status") == "verified" and row.get("verdict") != "no_action":
+                row["next_cmd"] = f"optiscout plan {q_folder} --only {cid}"
+            elif folder is not None:
+                row["next_cmd"] = ""
             rows.append(row)
         report[list_key] = rows
+    # R2-M4：不可行动集合（rejected / unverified）一律清空旧命令，绝不保留过时路径
+    for list_key in ("rejected", "unverified"):
+        if list_key in report:
+            cleaned = []
+            for item in _arr(report.get(list_key)):
+                if not isinstance(item, dict):
+                    continue
+                row = dict(item)
+                if isinstance(row.get("refs"), list):
+                    row["refs"] = [_normalize_ref(r) for r in row["refs"] if isinstance(r, dict)]
+                if folder is not None and "next_cmd" in row:
+                    row["next_cmd"] = ""
+                cleaned.append(row)
+            report[list_key] = cleaned
+    if folder is not None and isinstance(report.get("markdown"), str):
+        cmd_by_id = {
+            row["id"]: row.get("next_cmd", "")
+            for row in report["items"]
+            if isinstance(row, dict) and isinstance(row.get("id"), str)
+        }
+
+        def _rewrite_md_cmd(match: re.Match) -> str:
+            cmd = cmd_by_id.get(match.group(1), "")
+            return f"`{cmd}`" if cmd else "（当前状态不可定方案）"
+
+        report["markdown"] = _MD_PLAN_CMD_RE.sub(_rewrite_md_cmd, report["markdown"])
     report["adopt_libraries"] = [
         _normalize_ref(r) for r in _arr(report.get("adopt_libraries")) if isinstance(r, dict)
     ]
@@ -191,7 +238,7 @@ def _resolve_report(folder: Path, bundle: dict) -> dict | None:
         return None
     report = bundle.get("report")
     if isinstance(report, dict) and isinstance(report.get("items"), list) and "top3" in report:
-        return _normalize_report_links(report, state)
+        return _normalize_report_links(report, state, folder)
     # 仅兼容历史已完成 report 的旧版 report.json（只含 markdown/count），并核验批次一致性且保留 simulated 标记。
     if not isinstance(report, dict):
         return None
@@ -211,12 +258,35 @@ def _resolve_report(folder: Path, bundle: dict) -> dict | None:
     queries = _arr(_obj(queries_doc).get("queries"))
     try:
         built = build_report_data(profile, items, refs, queries, run_dir=folder)
-        return _normalize_report_links(built, state)
+        return _normalize_report_links(built, state, folder)
     except Exception:
         return None
 
 
-def _load_patrol(root: Path, folder: Path, project_key: str | None) -> dict:
+_NO_CHANGE_RE = re.compile(r"无变化|没有变化|暂无变化|no\s+changes?", re.IGNORECASE)
+
+
+def _scrub_incomplete(value: str) -> str:
+    return _NO_CHANGE_RE.sub("尚未查完，结果待核实", value)
+
+
+def _build_patrol_cmd(state: dict, folder: Path, target: str) -> str:
+    """S2：由已有运行生成新巡逻命令时，严格保留原运行的 offline/dry_run/config，绝不静默升级真执行。"""
+    if not target:
+        return ""
+    opts = extract_resume_options(state, folder=folder)
+    parts = ["optiscout", "patrol", _quote_arg(target)]
+    if opts["offline"]:
+        parts.append("--offline")
+    if opts["dry_run"]:
+        parts.append("--dry-run")
+    if opts["config"]:
+        parts += ["--config", _quote_arg(opts["config"])]
+    return " ".join(parts)
+
+
+def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict | None = None) -> dict:
+    st = _obj(state)
     patrol_doc = _safe_json(folder / "patrol.json")
     proj_state = None
     if isinstance(project_key, str) and SAFE_KEY_RE.fullmatch(project_key):
@@ -226,79 +296,435 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None) -> dict:
             proj_state = _safe_json(proj_dir / "patrol_state.json")
         except ValueError:
             proj_state = None
+    is_patrol_kind = st.get("kind") == "patrol"
+    derived_status = _derive_status(st) if st else "idle"
+    raw_state_status = st.get("status")
+    is_dry = bool(st.get("dry"))
+    # R2-M3：校验 patrol.json 关键字段结构与类型，拒绝将 {}、changes 非列表、或 done+incomplete 矛盾态误判为正常完成
+    patrol_struct_ok = (
+        isinstance(patrol_doc, dict)
+        and isinstance(patrol_doc.get("incomplete"), bool)
+        and isinstance(patrol_doc.get("changes"), list)
+        and isinstance(patrol_doc.get("summary"), str)
+        and bool(patrol_doc["summary"].strip())
+    )
+    contradictory_done_incomplete = (
+        is_patrol_kind
+        and raw_state_status == "done"
+        and (
+            bool(st.get("incomplete"))
+            or (isinstance(patrol_doc, dict) and patrol_doc.get("incomplete") is True)
+        )
+    )
+    patrol_corrupt = (
+        is_patrol_kind
+        and (
+            (derived_status == "done" and not patrol_struct_ok)
+            or contradictory_done_incomplete
+        )
+    )
+    if is_patrol_kind and derived_status == "running":
+        patrol_state = "running"
+    elif patrol_corrupt:
+        patrol_state = "corrupt"
+    elif (
+        (isinstance(patrol_doc, dict) and patrol_doc.get("incomplete") is True)
+        or (is_patrol_kind and (bool(st.get("incomplete")) or derived_status in ("partial", "failed")))
+    ):
+        patrol_state = "incomplete"
+    elif is_patrol_kind and is_dry:
+        patrol_state = "dry"
+    elif patrol_doc is not None or proj_state is not None or is_patrol_kind:
+        patrol_state = "done"
+    else:
+        patrol_state = "none"
+
+    incomplete = patrol_state == "incomplete" or contradictory_done_incomplete
+    has_tamper = bool(st.get("tamper_warning"))
+    state_schema_ok = type(st.get("schema_version")) is int and st.get("schema_version") == VERSION
+    patrol_schema_ok = (
+        isinstance(patrol_doc, dict)
+        and type(patrol_doc.get("schema_version")) is int
+        and patrol_doc.get("schema_version") == VERSION
+    )
+    # R2-M2：操作资格强检原始 state.status == "done"、schema_version == 1 与非矛盾态
+    patrol_done = (
+        is_patrol_kind
+        and patrol_state == "done"
+        and raw_state_status == "done"
+        and state_schema_ok
+        and patrol_schema_ok
+        and patrol_struct_ok
+        and not is_dry
+        and not has_tamper
+        and not st.get("incomplete")
+        and _obj(_obj(st.get("stages")).get("patrol")).get("status") == "done"
+        and patrol_doc.get("incomplete") is False
+    )
+    q_folder = _quote_arg(str(folder))
     changes = []
-    if patrol_doc:
-        for row in _arr(patrol_doc.get("changes")):
+    if patrol_doc and isinstance(patrol_doc.get("changes"), list):
+        for row in patrol_doc["changes"]:
             if not isinstance(row, dict):
                 continue
-            ref = _normalize_ref(_obj(row.get("ref"))) if isinstance(row.get("ref"), dict) else None
+            raw_ref = row.get("ref")
+            ref = _normalize_ref(raw_ref) if isinstance(raw_ref, dict) else None
             cid = str(row.get("id") or "")
+            cid_ok = bool(cid and ID_RE.fullmatch(cid))
+            raw_decision = row.get("decision")
+            decision = raw_decision if raw_decision in ("act", "watch", "ignore") else "watch"
+            dismissed = bool(row.get("dismissed"))
+            ref_uid = str(row.get("ref_uid") or "")
+            # R2-M2：严格校验原始 decision、原始 candidate/card 字典及原始 card.refs 列表类型（不把 None 吞成 []）
+            ref_ok = (
+                (ref is not None and bool(ref["link_safe"]))
+                if ref_uid != "local"
+                else (raw_ref is None or (ref is not None and bool(ref["link_safe"])))
+            )
+            cand = row.get("candidate")
+            card = row.get("card")
+            cand_ok = (
+                isinstance(cand, dict)
+                and cand.get("id") == row.get("candidate_id")
+                and cand.get("stable_key") == row.get("candidate_key")
+                and cand.get("status") == "verified"
+                and cand.get("lifecycle_status", "open") == "open"
+                and not cand.get("secret_type")
+            )
+            raw_card_refs = card.get("refs", []) if isinstance(card, dict) else None
+            card_ok = (
+                isinstance(card, dict)
+                and isinstance(cand, dict)
+                and card.get("id") == cand.get("id")
+                and card.get("status") == "verified"
+                and isinstance(raw_card_refs, list)
+                and all(isinstance(r, dict) and _normalize_ref(r)["link_safe"] for r in raw_card_refs)
+            )
+            can_plan = (
+                patrol_done
+                and not dismissed
+                and raw_decision in ("act", "watch")
+                and row.get("status") == "verified"
+                and cid_ok
+                and ref_ok
+                and cand_ok
+                and card_ok
+            )
+            can_dismiss = patrol_done and not dismissed and cid_ok
+            # M2 + L4：始终基于当前运行目录与已校验编号重建命令，避免复制目录指向旧路径及字面量 <理由>
+            next_cmd = f"optiscout plan {q_folder} --from-patrol {cid}" if can_plan else ""
+            dismiss_cmd = f'optiscout dismiss {cid} "暂不需要" --run-dir {q_folder}' if can_dismiss else ""
+            title = str(row.get("title") or "未命名变化")
+            summary = str(row.get("summary") or "")
+            problem = str(row.get("problem") or "")
+            expected_gain = str(row.get("expected_gain") or "")
+            cost = str(row.get("cost") or "")
+            if incomplete:
+                title = _scrub_incomplete(title)
+                summary = _scrub_incomplete(summary)
+                problem = _scrub_incomplete(problem)
+                expected_gain = _scrub_incomplete(expected_gain)
+                cost = _scrub_incomplete(cost)
             changes.append({
                 "id": cid,
-                "decision": str(row.get("decision") or "watch"),
+                "decision": decision,
                 "change_type": str(row.get("change_type") or ""),
                 "candidate_id": str(row.get("candidate_id") or ""),
-                "title": str(row.get("title") or "未命名变化"),
-                "summary": str(row.get("summary") or ""),
-                "problem": str(row.get("problem") or ""),
-                "expected_gain": str(row.get("expected_gain") or ""),
-                "cost": str(row.get("cost") or ""),
+                "title": title,
+                "summary": summary,
+                "problem": problem,
+                "expected_gain": expected_gain,
+                "cost": cost,
+                "key_new_value": str(row.get("key_new_value") or ""),
+                "previous_version": str(row.get("previous_version") or ""),
+                "previous_license": str(row.get("previous_license") or ""),
+                "readme_changed": bool(row.get("readme_changed")),
+                "ref_uid": ref_uid,
                 "ref": ref,
-                "dismissed": bool(row.get("dismissed")),
-                "next_cmd": str(row.get("next_cmd") or (f"optiscout plan --from-patrol {cid}" if cid else "")),
-                "dismiss_cmd": str(row.get("dismiss_cmd") or (f'optiscout dismiss {cid} "暂不需要"' if cid else "")),
+                "dismissed": dismissed,
+                "dismiss_reason": str(row.get("dismiss_reason") or ""),
+                "next_cmd": next_cmd,
+                "dismiss_cmd": dismiss_cmd,
             })
+    raw_pc = _obj((patrol_doc or {}).get("project_changes"))
+    raw_added = _arr(raw_pc.get("added"))
+    raw_modified = _arr(raw_pc.get("modified"))
+    raw_deleted = _arr(raw_pc.get("deleted"))
+    project_changes = {
+        "head_changed": bool(raw_pc.get("head_changed")),
+        "deps_changed": bool(raw_pc.get("deps_changed")),
+        "added": [str(x) for x in raw_added[:20]],
+        "modified": [str(x) for x in raw_modified[:20]],
+        "deleted": [str(x) for x in raw_deleted[:20]],
+        "added_count": len(raw_added),
+        "modified_count": len(raw_modified),
+        "deleted_count": len(raw_deleted),
+    }
+    raw_summary = str((patrol_doc or {}).get("summary") or "")
+    if contradictory_done_incomplete:
+        raw_summary = "状态异常：运行已标记完成，但巡逻记录仍未查完，不能续跑该目录，请另建运行目录重新巡逻。"
+    elif incomplete:
+        raw_summary = _scrub_incomplete(raw_summary) or "巡逻尚未查完，基线未推进，结果待核实。"
+    elif patrol_corrupt:
+        raw_summary = "巡逻记录文件 patrol.json 缺失、字段结构异常或已损坏，无法读取结果。"
     return {
-        "available": bool(patrol_doc or proj_state),
-        "is_patrol_run": bool(patrol_doc),
-        "baseline_run": (patrol_doc or proj_state or {}).get("baseline_run"),
-        "is_initial_baseline": bool((patrol_doc or {}).get("is_initial_baseline")),
-        "incomplete": bool((patrol_doc or {}).get("incomplete")),
+        "available": patrol_state != "none",
+        "is_patrol_run": bool(patrol_doc or is_patrol_kind),
+        "patrol_state": patrol_state,
+        "patrol_corrupt": patrol_corrupt,
+        "baseline_run": str((patrol_doc or proj_state or {}).get("baseline_run") or ""),
+        "is_initial_baseline": bool((patrol_doc or {}).get("is_initial_baseline")) and not is_dry,
+        "incomplete": incomplete,
         "last_tracked": (proj_state or {}).get("last_tracked"),
         "last_wide_search": (proj_state or {}).get("last_wide_search"),
         "changes": changes,
-        "summary": str((patrol_doc or {}).get("summary") or ""),
+        "project_changes": project_changes,
+        "budget": _obj((patrol_doc or {}).get("budget")),
+        "readme_signals": [str(x) for x in _arr((patrol_doc or {}).get("readme_signals"))],
+        "summary": raw_summary,
         "patrol_md": _exists_rel(folder, "patrol.md"),
     }
 
 
-def _load_plans(folder: Path) -> list[dict]:
+def _can_approve_plan_doc(folder: Path, st: dict, doc: dict) -> bool:
+    """R2-M1：纯只读复用 common.read、plan._validate 与 plan._source，严格核查版本、必填键与目标文件可读性。"""
+    try:
+        state = strict_read(folder / "state.json")
+        if state.get("tamper_warning") or state.get("status") != "done" or state.get("incomplete"):
+            return False
+        for req_key in ("patrol_change_id", "candidate_id", "refs", "license_conclusion", "prohibitions"):
+            if req_key not in doc:
+                return False
+        target = state.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return False
+        root = check_path(Path(target).resolve())
+        if not root.is_dir():
+            return False
+        _plan_validate(doc, root)
+        patrol_cid = doc["patrol_change_id"]
+        only_cid = None if patrol_cid else doc["candidate_id"]
+        _, _, _, refs = _plan_source(folder, state, only_cid, patrol_cid)
+        if doc["refs"] != refs:
+            return False
+        if any(r.get("license_level") == "danger" for r in refs):
+            lc = str(doc["license_conclusion"])
+            prohibs = " ".join(doc["prohibitions"])
+            if "只借思路，禁止照抄" not in lc or "只借思路，禁止照抄" not in prohibs:
+                return False
+        # 核验目标文件可读性，避免 _baseline 读权限失败却放行批准命令
+        for name in doc["files"]:
+            fp = _plan_path(root, name)
+            if fp.is_file():
+                with fp.open("rb") as stream:
+                    stream.read(1)
+        return True
+    except (ValueError, KeyError, OSError, TypeError, AttributeError):
+        return False
+
+
+def _load_plans(folder: Path, evaluated_plans=None, state: dict | None = None) -> list[dict]:
     plans_dir = folder / "plans"
-    if not plans_dir.is_dir() or plans_dir.is_symlink() or plans_dir.is_junction():
+    approvals_path = folder / "plan_approvals.json"
+    try:
+        if (
+            not plans_dir.is_dir()
+            or plans_dir.is_symlink()
+            or plans_dir.is_junction()
+            or approvals_path.is_symlink()
+            or approvals_path.is_junction()
+        ):
+            return []
+    except OSError:
         return []
+    st = _obj(state)
+    eval_by_id: dict[str, dict] = {}
+    for entry in _arr(evaluated_plans):
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]:
+            eval_by_id[entry["id"]] = entry
+    ledger_ok = True
+    try:
+        if approvals_path.exists():
+            ledger_doc = strict_read(approvals_path)
+            ledger_ok = isinstance(ledger_doc.get("approvals"), dict)
+    except (OSError, ValueError):
+        ledger_ok = False
+    has_tamper = bool(st.get("tamper_warning"))
+    run_done = st.get("status") == "done" and not st.get("incomplete")
+    q_folder = _quote_arg(str(folder))
     out = []
-    for path in sorted(plans_dir.glob("*.json")):
-        doc = _safe_json(path)
-        if not doc:
+    try:
+        plan_paths = sorted(plans_dir.glob("*.json"))
+    except OSError:
+        return []
+    for path in plan_paths:
+        raw_doc = _safe_json(path)
+        try:
+            strict_read(path)
+            doc_schema_ok = True
+        except (OSError, ValueError):
+            doc_schema_ok = False
+        ev = eval_by_id.get(path.stem)
+        if not raw_doc and not ev:
             continue
+        doc_valid = isinstance(raw_doc, dict)
+        doc = raw_doc if doc_valid else {}
         pid = str(doc.get("id") or path.stem)
-        md_rel = _exists_rel(folder, str(doc.get("md_file") or f"plans/{path.stem}.md"))
+        if ev is None:
+            ev = eval_by_id.get(pid)
+        expected_md = f"plans/{path.stem}.md"
+        md_path = path.with_suffix(".md")
+        md_stat_err = False
+        try:
+            md_is_link = md_path.is_symlink() or md_path.is_junction()
+            md_exists = (not md_is_link) and md_path.is_file()
+        except OSError:
+            md_is_link = False
+            md_exists = False
+            md_stat_err = True
+        md_readable = False
+        if md_exists:
+            try:
+                with md_path.open("rb") as stream:
+                    stream.read(1)
+                md_readable = True
+            except OSError:
+                md_readable = False
+        md_rel = _exists_rel(folder, str(doc.get("md_file") or expected_md)) if (md_exists and md_readable) else None
         refs = [_normalize_ref(ref) for ref in _arr(doc.get("refs")) if isinstance(ref, dict)]
+        raw_status = str(doc.get("status") or "pending")
+        eff = str(ev.get("effective_status") or raw_status) if isinstance(ev, dict) else ("stale" if not doc_schema_ok or not ledger_ok else raw_status)
+        if eff not in ("pending", "draft", "approved", "rejected", "stale"):
+            eff = "stale"
+        if not doc_schema_ok or not ledger_ok or md_stat_err or (md_exists and not md_readable):
+            eff = "stale"
+        approval = _obj(doc.get("approval"))
+        ev_reason = str(ev.get("stale_reason") or "") if isinstance(ev, dict) else str(doc.get("stale_reason") or "")
+        if eff == "stale" and not ev_reason:
+            if not ledger_ok:
+                ev_reason = "审批账本格式或版本无效，无法读取审批记录"
+            elif md_stat_err or (md_exists and not md_readable):
+                ev_reason = "计划任务书无法读取，请检查文件权限"
+            else:
+                ev_reason = "计划文件格式或版本无效，无法审批"
+        stale_reason = ev_reason if eff == "stale" else ""
+        reject_reason = (str(approval.get("reason") or "") or ev_reason) if eff == "rejected" else ""
+        decided_at = str(approval.get("decided_at") or "") if eff in ("approved", "rejected") else ""
+        pid_ok = bool(ID_RE.fullmatch(pid)) and pid == path.stem
+        md_field_ok = doc.get("md_file") == expected_md
+        base_fields_ok = ("baseline_head" in doc) and ("baseline_files_digest" in doc)
+        md_reject_ok = (not md_stat_err) and ((not md_exists) or md_readable)
+        # R2-M1：分别精确计算驳回与批准资格，严禁给版本不符/坏账本/无读权限/缺必填键/缺目标目录/已驳回来源生成必败命令
+        can_reject = (
+            doc_schema_ok
+            and ledger_ok
+            and pid_ok
+            and md_field_ok
+            and not md_is_link
+            and md_reject_ok
+            and base_fields_ok
+            and _derive_status(st) != "running"
+        )
+        can_approve = (
+            can_reject
+            and bool(md_rel)
+            and not has_tamper
+            and run_done
+            and _can_approve_plan_doc(folder, st, doc)
+        )
         out.append({
             "id": pid,
             "title": str(doc.get("title") or pid),
-            "status": str(doc.get("status") or "draft"),
+            "status": eff,
+            "effective_status": eff,
+            "raw_status": raw_status,
+            "source_kind": str(doc.get("source_kind") or ""),
             "candidate_id": str(doc.get("candidate_id") or ""),
+            "patrol_change_id": str(doc.get("patrol_change_id") or ""),
             "goal": str(doc.get("goal") or ""),
             "files": [str(x) for x in _arr(doc.get("files"))],
+            "allowed_scope": [str(x) for x in _arr(doc.get("allowed_scope"))],
             "refs": refs,
             "license_conclusion": str(doc.get("license_conclusion") or ""),
             "problem": str(doc.get("problem") or ""),
             "expected_gain": str(doc.get("expected_gain") or ""),
             "cost": str(doc.get("cost") or ""),
             "verify_commands": [str(x) for x in _arr(doc.get("verify_commands"))],
+            "manual_acceptance": [str(x) for x in _arr(doc.get("manual_acceptance"))],
+            "prohibitions": [str(x) for x in _arr(doc.get("prohibitions"))],
             "stop_conditions": [str(x) for x in _arr(doc.get("stop_conditions"))],
             "baseline_head": doc.get("baseline_head"),
             "content_digest": str(doc.get("content_digest") or ""),
-            "stale_reason": str(doc.get("stale_reason") or ""),
+            "created": str(doc.get("created") or ""),
+            "decided_at": decided_at,
+            "reject_reason": reject_reason,
+            "stale_reason": stale_reason,
             "md_file": md_rel,
-            "approve_cmd": f'optiscout approve {pid} --run-dir "{folder}"',
-            "reject_cmd": f'optiscout reject {pid} --run-dir "{folder}" "需要调整"',
+            "can_approve": can_approve,
+            "can_reject": can_reject,
+            "approve_cmd": f"optiscout approve {pid} --run-dir {q_folder}" if can_approve else "",
+            "reject_cmd": f'optiscout reject {pid} "需要调整" --run-dir {q_folder}' if can_reject else "",
         })
     return out
 
 
-def run_stamp(folder: Path) -> str:
+TARGET_STAMP_FILE_LIMIT = 200
+
+
+def _target_plan_stamp(folder: Path, plan_jsons: list[Path]) -> str | None:
+    """R2-S1 + R2-L1：零子进程只读感知目标文件与 .git 变更；超文件上限时返回 None 取消 unchanged 短路，异常全捕获绝不返 500。"""
+    st = _safe_json(folder / "state.json")
+    target = (st or {}).get("target")
+    if not isinstance(target, str) or not target.strip():
+        return "-"
+    try:
+        root = check_path(Path(target).resolve())
+        if not root.is_dir():
+            return "missing"
+    except (OSError, ValueError):
+        return "missing"
+    rel_files: set[str] = set()
+    for p in plan_jsons:
+        doc = _safe_json(p)
+        if doc:
+            for f in _arr(doc.get("files")):
+                if isinstance(f, str) and f.strip():
+                    rel_files.add(f)
+                    if len(rel_files) > TARGET_STAMP_FILE_LIMIT:
+                        return None
+    tokens: list[str] = []
+    for rel in sorted(rel_files):
+        try:
+            fp = _plan_path(root, rel)
+            fst = fp.stat()
+            tokens.append(f"{rel}:{fst.st_mtime_ns}:{fst.st_size}")
+        except (OSError, ValueError):
+            tokens.append(f"{rel}:-")
+    git_dir = root / ".git"
+    try:
+        if git_dir.is_dir() and not git_dir.is_symlink() and not git_dir.is_junction():
+            head_file = git_dir / "HEAD"
+            if head_file.is_symlink() or head_file.is_junction():
+                raise OSError("symlink")
+            hst = head_file.stat()
+            tokens.append(f"HEAD:{hst.st_mtime_ns}:{hst.st_size}")
+            head_txt = head_file.read_text("utf-8", errors="ignore").strip()
+            if head_txt.startswith("ref:"):
+                ref_rel = head_txt[4:].strip()
+                ref_path = check_path((git_dir / ref_rel).resolve())
+                if ref_path.is_relative_to(git_dir.resolve()) and not ref_path.is_symlink() and not ref_path.is_junction():
+                    rst = ref_path.stat()
+                    tokens.append(f"REF:{rst.st_mtime_ns}:{rst.st_size}")
+            packed = git_dir / "packed-refs"
+            if packed.is_file() and not packed.is_symlink() and not packed.is_junction():
+                pst = packed.stat()
+                tokens.append(f"PKD:{pst.st_mtime_ns}:{pst.st_size}")
+    except (OSError, ValueError):
+        tokens.append("GIT:err")
+    return hashlib.sha256("|".join(tokens).encode("utf-8")).hexdigest()[:16] if tokens else "-"
+
+
+def run_stamp(folder: Path, *, include_target: bool = False) -> str:
     parts = []
     for name in STAMP_FILES:
         try:
@@ -307,12 +733,20 @@ def run_stamp(folder: Path) -> str:
         except OSError:
             parts.append("-")
     plans_dir = folder / "plans"
-    if plans_dir.is_dir() and not plans_dir.is_symlink():
-        try:
-            items = sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in plans_dir.iterdir() if p.is_file())
-            parts.append(str(hash(tuple(items))))
-        except OSError:
-            parts.append("-")
+    plan_jsons: list[Path] = []
+    try:
+        if plans_dir.is_dir() and not plans_dir.is_symlink() and not plans_dir.is_junction():
+            files = sorted((p for p in plans_dir.iterdir() if p.is_file()), key=lambda p: p.name)
+            items = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in files)
+            parts.append(str(hash(items)))
+            plan_jsons = [p for p in files if p.suffix.lower() == ".json"]
+    except OSError:
+        parts.append("-")
+    if include_target and plan_jsons:
+        target_tok = _target_plan_stamp(folder, plan_jsons)
+        if target_tok is None:
+            return ""
+        parts.append(target_tok)
     return "|".join(parts)
 
 
@@ -349,7 +783,7 @@ def run_summary(folder: Path, state: dict, report: dict | None, *, run_id: str |
 
 
 def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
-    stamp = run_stamp(folder)
+    stamp = run_stamp(folder, include_target=True)
     bundle = load_run_state(folder)
     state = bundle.get("state")
     if not isinstance(state, dict):
@@ -357,19 +791,31 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
     report = _resolve_report(folder, bundle)
     root = _record_root(cfg)
     project_key = state.get("project_key") or _obj(bundle.get("profile")).get("project_key")
-    patrol = _load_patrol(root, folder, project_key)
-    plans = _load_plans(folder)
+    patrol = _load_patrol(root, folder, project_key, state)
+    plans = _load_plans(folder, bundle.get("plans"), state)
     summary = run_summary(folder, state, report, run_id=run_id, plans_count=len(plans))
     target = summary["target"]
-    resume_cmd = build_resume_cmd(
-        state,
-        command="patrol" if summary["kind"] == "patrol" else "run",
-        target=target or None,
-        run_dir=folder,
-    ) or f'optiscout run "{folder}"'
+    # R2-M3：已完成巡逻（含 done+incomplete 矛盾态）禁止返回 --run-dir 续跑命令（后端 patrol.py:548 会直接拒绝）
+    if summary["kind"] == "patrol" and state.get("status") == "done":
+        resume_cmd = ""
+    else:
+        resume_cmd = build_resume_cmd(
+            state,
+            command="patrol" if summary["kind"] == "patrol" else "run",
+            target=target or None,
+            run_dir=folder,
+        ) or f'optiscout run "{folder}"'
+    err_obj = state.get("error")
+    if isinstance(err_obj, dict) and (summary["status"] == "partial" or patrol.get("incomplete")):
+        err_obj = dict(err_obj)
+        if isinstance(err_obj.get("message"), str):
+            err_obj["message"] = _scrub_incomplete(err_obj["message"])
     files = {
         "report_md": _exists_rel(folder, "report.md") if report is not None else None,
         "patrol_md": _exists_rel(folder, "patrol.md"),
+        "patrol_json": _exists_rel(folder, "patrol.json"),
+        "patrol_checkpoint_json": _exists_rel(folder, "patrol_checkpoint.json"),
+        "plan_approvals_json": _exists_rel(folder, "plan_approvals.json"),
         "log_txt": _exists_rel(folder, "log.txt"),
         "events_jsonl": _exists_rel(folder, "events.jsonl"),
         "queries_json": _exists_rel(folder, "queries.json"),
@@ -383,12 +829,12 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
         **summary,
         "cli": str(ROOT / "optiscout.cmd"),
         "resume_cmd": resume_cmd,
-        "patrol_cmd": f'optiscout patrol "{target}"' if target else "optiscout patrol <项目目录>",
-        "batch2_ready": {"plan": False, "patrol": False, "approve": False},
+        "patrol_cmd": _build_patrol_cmd(state, folder, target),
+        "batch2_ready": {"plan": True, "patrol": True, "approve": True},
         "state": state,
         "stages": _obj(state.get("stages")),
         "tamper_detail": state.get("tamper_warning"),
-        "error": state.get("error"),
+        "error": err_obj,
         "events": bundle.get("events") or [],
         "profile": bundle.get("profile") or _obj((report or {}).get("profile")),
         "report": report,
@@ -499,7 +945,7 @@ class PanelServer(ThreadingHTTPServer):
                     plans_dir = folder / "plans"
                     plans_n = (
                         len(list(plans_dir.glob("*.json")))
-                        if plans_dir.is_dir() and not plans_dir.is_symlink()
+                        if plans_dir.is_dir() and not plans_dir.is_symlink() and not plans_dir.is_junction()
                         else 0
                     )
                     summary = run_summary(folder, state, report, run_id=name, plans_count=plans_n)
@@ -595,7 +1041,11 @@ class Handler(BaseHTTPRequestHandler):
             if folder is None:
                 return self._json({"error": "找不到这条运行记录"}, 404)
             if path == "/api/run":
-                if q.get("stamp") and q["stamp"] == run_stamp(folder):
+                try:
+                    cur_stamp = run_stamp(folder, include_target=True)
+                except (OSError, ValueError):
+                    cur_stamp = ""
+                if q.get("stamp") and cur_stamp and q["stamp"] == cur_stamp:
                     return self._json({"unchanged": True})
                 try:
                     return self._json(run_view(self.server.cfg, folder, run_id=run_id))
