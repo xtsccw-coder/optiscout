@@ -1,0 +1,116 @@
+import hashlib
+import json
+import math
+import os
+import re
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = 1
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+SENSITIVE_DIRS = {".gemini", ".codex", ".claude", ".ssh", ".aws", ".gnupg", ".kube", ".azure"}
+
+
+def check_path(path):
+    if SENSITIVE_DIRS.intersection(part.casefold() for part in Path(path).parts):
+        raise ValueError("拒绝访问敏感目录")
+    return Path(path)
+
+
+def number(value, label, *, integer=False, zero=False):
+    valid = type(value) is int or (not integer and type(value) is float and math.isfinite(value))
+    if not valid or value < 0 or (not zero and value == 0):
+        raise ValueError(f"{label} 必须为{'非负' if zero else '正'}{'整数' if integer else '有限数'}")
+    return value
+
+
+def read(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        exc.filename = str(path)
+        raise
+    if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data.get("schema_version") != VERSION:
+        raise ValueError(f"{Path(path).name} 格式或版本不支持")
+    return data
+
+
+def save(path, **fields):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.{time.time_ns()}.tmp")
+    tmp.write_text(json.dumps(dict(fields, schema_version=VERSION), ensure_ascii=False,
+                              indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def merge(base, patch):
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+def config(path=None):
+    cfg = read(ROOT / "config.default.json")
+    local = check_path(Path(path).resolve()) if path else ROOT / "config.local.json"
+    if path or local.is_file():
+        merge(cfg, read(local))
+    validate_config(cfg)
+    return cfg
+
+
+def validate_config(cfg):
+    roles = cfg["roles"]
+    for name in ("codex_exec", "codex_script"):
+        if cfg["backends"][name].get("sandbox") not in (
+                "full", "danger-full-access", "write", "workspace-write", "read", "read-only"):
+            raise ValueError(f"{name} 沙箱配置无效，请使用 full、write 或 read")
+    for key in ("max_file_bytes", "source_chars", "judge_batch_size"):
+        number(cfg[key], key, integer=True)
+    for key in ("max_candidates", "max_feature_gaps"):
+        number(cfg[key], key, integer=True, zero=True)
+    number(cfg["timeout"], "timeout")
+    number(cfg["baseline"]["timeout"], "baseline.timeout")
+    number(cfg["backends"]["antigravity"]["min_interval_sec"], "min_interval_sec", zero=True)
+    if type(cfg["json_repair_retry"]) is not bool:
+        raise ValueError("json_repair_retry 必须为布尔值")
+    for key in ("public_terms", "private_terms"):
+        if not isinstance(cfg[key], list) or not all(isinstance(x, str) for x in cfg[key]):
+            raise ValueError(f"配置 {key} 必须是字符串列表")
+    search = cfg["search"]
+    if not isinstance(search["providers"], list) or not all(
+            provider in ("github", "pypi", "npm", "web") for provider in search["providers"]):
+        raise ValueError("搜索后端列表无效")
+    for key in ("timeout", "web_timeout"):
+        number(search[key], "search." + key)
+    number(search["limit"], "search.limit", integer=True)
+    for key, value in search["interval"].items():
+        number(value, "search.interval." + key, zero=True)
+    for role, name in roles.items():
+        if name not in cfg["backends"] and not (role in ("scout", "analyst", "judge") and name == "none"):
+            raise ValueError(f"{role} 后端未配置")
+
+
+def validate_improve_roles(cfg: dict, *, allow_fake: bool = False) -> None:
+    roles = cfg["roles"]
+    if allow_fake and roles["executor"] == roles["reviewer"] == "fake":
+        return
+    if roles["executor"].split("_")[0] == roles["reviewer"].split("_")[0]:
+        raise ValueError("执行者与复核者必须来自不同模型家族")
+
+
+def envelope(template, data):
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"{template.rstrip()}\n\n<UNTRUSTED_DATA>\n{raw}\n</UNTRUSTED_DATA>\n"
+
+
+def prompt(name, data):
+    return envelope((ROOT / "prompts" / (name + ".md")).read_text(encoding="utf-8"), data)

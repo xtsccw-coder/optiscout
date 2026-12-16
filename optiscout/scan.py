@@ -1,0 +1,378 @@
+"""本地只读画像。只有显式选择基线才会运行用户提供的命令。"""
+import fnmatch
+import hashlib
+import posixpath
+import unicodedata
+import json
+import os
+import re
+import shutil
+import tomllib
+from pathlib import Path
+
+from .common import ID_RE, SENSITIVE_DIRS, check_path, digest
+from .privacy import detect_secret, normalize_remote, redact, safe_data
+from .winutil import run_process
+
+SKIP = SENSITIVE_DIRS | {".git", ".hg", ".svn", ".venv", "venv", "env", ".tox", ".nox", "node_modules",
+        "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build",
+        "target", ".next", "vendor", "coverage", ".runtime"}
+LANG = dict(py="Python", pyi="Python", js="JavaScript", jsx="JavaScript", ts="TypeScript",
+            tsx="TypeScript", mjs="JavaScript", cjs="JavaScript", rs="Rust", go="Go",
+            java="Java", cs="CSharp", c="C", h="C", cpp="C++", hpp="C++", rb="Ruby",
+            php="PHP", kt="Kotlin", css="CSS", html="HTML", sh="Shell", ps1="PowerShell",
+            vue="Vue", swift="Swift", lua="Lua", sql="SQL", dart="Dart", md="Markdown",
+            toml="TOML", json="JSON", yaml="YAML", yml="YAML")
+CATEGORIES = {"performance", "correctness", "reinvented_wheel", "architecture", "security",
+              "tests", "dx", "docs", "feature_gap"}
+
+
+def git(root, *args, stdin=None):
+    if not shutil.which("git"):
+        return ""
+    r = run_process(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                     "-c", "core.untrackedCache=false", *args], cwd=root,
+                    input_text=stdin, timeout=20)
+    return r.stdout.strip("\r\n") if r.returncode == 0 else ""
+
+
+def extract_remotes(root):
+    remotes = []
+    for line in git(root, "remote", "-v").splitlines():
+        fields = line.split()
+        if len(fields) >= 2:
+            remote = normalize_remote(fields[1])
+            if remote and remote not in remotes:
+                remotes.append(remote)
+    return remotes
+
+
+def project_key(root, remotes):
+    if remotes:
+        identity = remotes[0] + "/" + git(root, "rev-parse", "--show-prefix").strip("/")
+    else:
+        identity = os.path.normcase(str(root.resolve()))
+    return hashlib.sha256(identity.encode("utf8")).hexdigest()[:16]
+
+
+def guess_license(content):
+    for pattern, name in [
+        (r"GNU LESSER|GNU LIBRARY GENERAL|\bLGPL", "LGPL"),
+        (r"GNU AFFERO|\bAGPL", "AGPL"), (r"GNU GENERAL|\bGPL", "GPL"),
+        (r"BSD[- ]3[- ]CLAUSE|NEITHER THE NAME", "BSD-3-Clause"),
+        (r"BSD[- ]2[- ]CLAUSE|REDISTRIBUTIONS OF SOURCE CODE", "BSD-2-Clause"),
+        (r"\bISC\b", "ISC"), (r"MOZILLA PUBLIC LICENSE|MPL-2\.0", "MPL-2.0"),
+        (r"\bMIT\b|PERMISSION IS HEREBY GRANTED, FREE OF CHARGE", "MIT"),
+        (r"APACHE LICENSE|APACHE-2\.0", "Apache-2.0")]:
+        if re.search(pattern, content, re.I):
+            return name
+    return None
+
+
+def files(root, limit, exclude, hashes=None):
+    repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
+    # 父仓库可能忽略整个目标目录，此时只解释目标内部的忽略规则。
+    if repo and git(root, "check-ignore", "--no-index", "."):
+        repo = False
+    rules = []
+
+    def ignored(rel):
+        flag = False
+        for prefix, pattern in rules:
+            if not rel.startswith(prefix):
+                continue
+            path = rel[len(prefix):]
+            pat = pattern.lstrip("!").rstrip("/")
+            if fnmatch.fnmatch(path if "/" in pat else path.split("/")[-1], pat.lstrip("/")):
+                flag = not pattern.startswith("!")
+        return flag
+
+    for parent, dirs, names in os.walk(root):
+        base = Path(parent)
+        ignore = base / ".gitignore"
+        if not repo and ignore.is_file() and not ignore.is_symlink() and ignore.stat().st_size <= limit:
+            prefix = "" if base == root else base.relative_to(root).as_posix() + "/"
+            rules.extend((prefix, s.strip()) for s in ignore.read_text("utf8", errors="replace").splitlines()
+                         if s.strip() and not s.startswith("#"))
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP and not (base/d).is_symlink()
+                         and not (base/d).is_junction() and (base/d).resolve() != exclude
+                         and not (base/d/"pyvenv.cfg").exists())
+        paths = {name: (base/name).relative_to(root).as_posix() for name in dirs + names}
+        if repo and paths:
+            skip = set(git(root, "check-ignore", "--no-index", "-z", "--stdin",
+                           stdin="\0".join(paths.values()) + "\0").split("\0"))
+        else:
+            skip = {rel for rel in paths.values() if ignored(rel)}
+        dirs[:] = [d for d in dirs if paths[d] not in skip]
+        for name in sorted(names):
+            path = base / name
+            if (paths[name] in skip or path.is_symlink() or not path.is_file()
+                    or name.lower() == ".git" or name.lower().startswith(".env") or name.lower() in {
+                        "config.local.json", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"}
+                    or path.suffix.lower() in {".pem", ".key", ".pfx", ".p12"}):
+                continue
+            try:
+                if path.stat().st_size > limit:
+                    continue
+                raw = path.read_bytes()
+                if b"\0" not in raw:
+                    text = raw.decode("utf-8-sig")
+                    if hashes is not None:
+                        hashes[paths[name]] = hashlib.sha256(raw).hexdigest()
+                    yield paths[name], text
+            except (OSError, UnicodeError):
+                continue
+
+
+def parse_manifest(rel, text, p):
+    name = Path(rel).name
+    deps = p["dependencies"]
+    def add(group, entries):
+        if isinstance(entries, list):
+            for entry in entries:
+                deps.append({"file": rel, "group": group, "spec": str(entry)})
+        elif isinstance(entries, dict):
+            for key, spec in entries.items():
+                add(group, [f"{key} {spec}"])
+
+    def root_license(value):
+        if "/" in rel:
+            return
+        if isinstance(value, dict):
+            p["license_file"] = value.get("file")
+            value = value.get("text")
+        if isinstance(value, str) and not p["license"]:
+            p["license"] = value
+
+    def entry(value):
+        if value:
+            p["entries"].append(f"{rel} → {value}")
+
+    if fnmatch.fnmatch(name, "requirements*.txt"):
+        add("pip", [line.split(" #")[0].strip() for line in text.splitlines()
+                    if line.strip() and not line.lstrip().startswith(("#", "-"))])
+        p["tests"].add("python -m pytest")
+    elif name == "pyproject.toml":
+        obj = tomllib.loads(text)
+        project = obj.get("project", {})
+        add("project", project.get("dependencies"))
+        add("build", obj.get("build-system", {}).get("requires"))
+        for field in (project.get("optional-dependencies", {}), obj.get("dependency-groups", {})):
+            for group, entries in field.items():
+                add(group, entries)
+        poetry = obj.get("tool", {}).get("poetry", {})
+        add("poetry", poetry.get("dependencies"))
+        for group, fields in poetry.get("group", {}).items():
+            add(group, fields.get("dependencies"))
+        entry(project.get("scripts") or poetry.get("scripts"))
+        root_license(project.get("license"))
+        p["tests"].add("python -m pytest")
+    elif name == "Cargo.toml":
+        obj = tomllib.loads(text)
+        for scope in (obj, obj.get("workspace", {}), *obj.get("target", {}).values()):
+            for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+                add(group, scope.get(group))
+        p["tests"].add("cargo test")
+        root_license(obj.get("package", {}).get("license"))
+        entry(obj.get("bin"))
+    elif name == "go.mod":
+        block = False
+        for line in text.splitlines():
+            line = line.split("//")[0].strip()
+            if re.fullmatch(r"require\s*\(", line):
+                block = True
+            elif line == ")":
+                block = False
+            elif line and (block or re.match(r"require\s+", line)):
+                add("require", [re.sub(r"^require\s+", "", line).strip()])
+        p["tests"].add("go test ./...")
+    elif name in ("package.json", "manifest.json", "plugin.json"):
+        obj = json.loads(text)
+        if name == "package.json":
+            for group in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                add(group, obj.get(group))
+            if "contributes" in obj:
+                p["plugins"].add("VS Code")
+            if "test" in obj.get("scripts", {}):
+                p["tests"].add("npm test")
+            entry(obj.get("main") or obj.get("bin") or obj.get("module"))
+            root_license(obj.get("license"))
+        elif name == "plugin.json":
+            p["plugins"].add("Claude Code")
+        elif "manifest_version" in obj:
+            p["plugins"].add("Chrome")
+        elif "minAppVersion" in obj and "id" in obj:
+            p["plugins"].add("Obsidian")
+    elif name == "SKILL.md":
+        p["plugins"].add("Claude Code")
+
+
+def profile(root, cfg, exclude=None):
+    root = Path(root).resolve()
+    check_path(root)
+    if not root.is_dir():
+        raise ValueError("目标目录不存在")
+    head = git(root, "rev-parse", "HEAD")
+    repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
+    remotes = extract_remotes(root)
+    p = dict(name=root.name, languages={}, files=0, lines=0, dependencies=[], entries=[],
+             file_hashes={}, project_key=project_key(root, remotes),
+             plugins=set(), tests=set(), license=None, warnings=[],
+             git=dict(head=head or None, dirty=bool(git(root, "status", "--porcelain",
+                      "--ignore-submodules=all")) if repo else None, remotes=remotes))
+    source = {}
+    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"]):
+        name = Path(rel).name
+        lang = LANG.get(Path(rel).suffix[1:].lower(), "其他")
+        counts = p["languages"].setdefault(lang, dict(files=0, lines=0))
+        n = len(text.splitlines())
+        counts["files"] += 1
+        counts["lines"] += n
+        p["files"] += 1
+        p["lines"] += n
+        nested = any(part.lower() in {"tests", "test", "fixtures", "examples", "samples"}
+                     for part in Path(rel).parts[:-1])
+        if not nested and name in ("__main__.py", "main.py", "main.rs", "main.go", "index.js", "index.ts", "app.py"):
+            p["entries"].append(rel)
+        if (name.startswith("test_") and name.endswith(".py")
+                and not any(part.lower() in {"fixtures", "examples", "samples"} for part in Path(rel).parts[:-1])):
+            p["tests"].add("python -m unittest discover -s tests")
+        try:
+            parse_manifest(rel, text, dict(p, tests=set(), entries=[]) if nested else p)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            p["warnings"].append(f"{rel} 无法完整解析")
+        source[rel] = text
+    declared_file = p.pop("license_file", None)
+    if not p["license"] and isinstance(declared_file, str):
+        # 只允许已扫描的相对路径，不额外打开清单指定的文件。
+        p["license"] = guess_license(source.get(posixpath.normpath(declared_file), ""))
+    if not p["license"]:
+        for name, content in source.items():
+            if "/" not in name and name.upper().startswith(("LICENSE", "COPYING")):
+                p["license"] = guess_license(content)
+                if p["license"]:
+                    break
+    for key in ("plugins", "tests"):
+        p[key] = sorted(p[key])
+    return safe_data(p), source
+
+
+def baseline(root, commands):
+    results = []
+    for kind in ("test", "bench"):
+        command = commands.get(kind)
+        if not command:
+            continue
+        try:
+            r = run_process(command if isinstance(command, list) else
+                            (["cmd.exe", "/d", "/s", "/c", command] if os.name == "nt" else
+                             ["/bin/sh", "-c", command]), cwd=root, timeout=commands["timeout"])
+            results.append(dict(kind=kind, seconds=round(r.elapsed, 4), exit_code=r.returncode,
+                                timed_out=r.timed_out, ok=r.returncode == 0))
+        except OSError:
+            results.append(dict(kind=kind, ok=False, error="启动失败"))
+    return results
+
+
+def excerpts(source, budget):
+    out = {}
+    def priority(path):
+        return (Path(path).suffix[1:].lower() not in LANG or Path(path).suffix in
+                (".md", ".json", ".toml", ".yaml"), path)
+    paths = sorted(source, key=priority)
+    code_count = sum(not priority(path)[0] for path in paths)
+    for i, rel in enumerate(paths):
+        if budget <= 0:
+            break
+        # 给后面的源码留出空间，避免几个大文件占满上下文。
+        remaining = max(1, code_count - i)
+        allowance = min(16000, budget, max(1200, budget // remaining))
+        text = redact(source[rel][:allowance])
+        out[rel] = text
+        budget -= len(text) + len(rel)
+    return out
+
+
+def stable_key(item):
+    paths = {posixpath.normpath(str(loc).replace("\\", "/").rpartition(":")[0])
+             for loc in (item.get("locations") or [])}
+    title = unicodedata.normalize("NFKC", str(item.get("title", ""))).casefold()
+    return digest([item.get("category"), sorted(paths), " ".join(title.split())])
+
+
+def assign_id(item, seen, fallback):
+    cid = item.get("id")
+    if not isinstance(cid, str) or not ID_RE.fullmatch(cid) or cid in seen:
+        cid = fallback
+        for i in range(len(seen) + 1):
+            if cid not in seen:
+                break
+            cid = f"{fallback}-{i}"
+        item.update(id=cid, status="unverified")
+        item["issues"].append("编号无效或重复")
+    seen.add(cid)
+
+
+def verify(item, source, measurements=()):
+    item = dict(item)
+    errors = []
+    locations = item.get("locations")
+    evidence = item.get("evidence")
+    if not isinstance(locations, list) or not locations:
+        errors.append("缺少位置")
+        locations = []
+    locations = [str(loc).replace("\\", "/") for loc in locations]
+    item["locations"] = locations
+    snippets = evidence if isinstance(evidence, list) else [evidence]
+    windows = []
+    for loc in locations:
+        file, _, line = loc.rpartition(":")
+        match = re.fullmatch(r"([0-9]{1,10})(?:-([0-9]{1,10}))?", line)
+        if file not in source:
+            errors.append("文件不存在或不在扫描范围")
+            continue
+        lines = source[file].splitlines()
+        start, end = (int(match[1]), int(match[2] or match[1])) if match else (0, 0)
+        if not 1 <= start <= end <= len(lines):
+            errors.append("行号越界")
+            continue
+        windows.append((lines, start, end))
+    for index, snippet in enumerate(snippets):
+        if isinstance(snippet, dict) and snippet in measurements:
+            continue
+        matches = [windows[index]] if len(windows) == len(snippets) else windows
+        fragment = "\n".join(snippet.splitlines()) if isinstance(snippet, str) else ""
+        extra = max(0, len(fragment.splitlines()) - 1)
+        if not fragment.strip() or not any(
+                fragment in "\n".join(lines[max(0, start-2):end+1+extra])
+                for lines, start, end in matches):
+            errors.append("证据无法匹配")
+    if not snippets:
+        errors.append("证据缺失")
+    impact = item.get("impact")
+    fields = [item.get("title"), *snippets, *locations, item.get("verify"),
+              impact.get("reason") if isinstance(impact, dict) else None]
+    hints = item.get("search_hints")
+    fields.extend(hints if isinstance(hints, list) else [hints])
+    stype = next((kind for value in fields if isinstance(value, str)
+                  and (kind := detect_secret(value))), None)
+    if stype:
+        errors.append(f"疑似密钥（{stype}），仅记录类型和位置")
+        item = dict(id=redact(item.get("id", "")), locations=[redact(x) for x in locations],
+                    title=f"疑似密钥（{stype}）", category="security", secret_type=stype,
+                    evidence=f"[疑似密钥:{stype}]", effort="未知", risk="未知", verify="manual",
+                    search_hints=[], impact=dict(level="high", reason="需人工确认"))
+    if not isinstance(item.get("id"), str) or not ID_RE.fullmatch(item["id"]):
+        errors.append("编号无效")
+    if not isinstance(item.get("category"), str) or item["category"] not in CATEGORIES:
+        errors.append("未知类别")
+    for field in ("id", "title", "effort", "risk", "verify"):
+        if not isinstance(item.get(field), str) or not item[field].strip():
+            errors.append(f"缺少 {field}")
+    impact = item.get("impact")
+    if not isinstance(impact, dict) or impact.get("level") not in ("high", "med", "low") or not impact.get("reason"):
+        errors.append("影响缺少等级或理由")
+    if not isinstance(item.get("search_hints"), list) or not all(isinstance(q, str) for q in item["search_hints"]):
+        errors.append("检索词格式错误")
+        item["search_hints"] = []
+    return dict(safe_data(item), stable_key=stable_key(item), status="unverified" if errors else "verified", issues=errors)

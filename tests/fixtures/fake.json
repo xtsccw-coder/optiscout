@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "record_root": "runs",
+  "roles": {
+    "analyst": "fake",
+    "scout": "fake",
+    "judge": "fake"
+  },
+  "backends": {
+    "fake": {
+      "script": {
+        "analyst": {
+          "candidates": [
+            {
+              "id": "C01",
+              "category": "reinvented_wheel",
+              "title": "用标准库替换手写 LRU 缓存",
+              "locations": [
+                "main.py:10"
+              ],
+              "evidence": "_cache[n] = _cache.pop(n)",
+              "impact": {
+                "level": "med",
+                "reason": "减少手动维护淘汰顺序的代码"
+              },
+              "effort": "low",
+              "risk": "low",
+              "verify": "检查重复访问和容量超过 32 时的淘汰顺序",
+              "search_hints": [
+                "python lru cache"
+              ]
+            },
+            {
+              "id": "C02",
+              "category": "performance",
+              "title": "减少保序去重时的重复扫描",
+              "locations": [
+                "main.py:20"
+              ],
+              "evidence": "if value not in result:",
+              "impact": {
+                "level": "high",
+                "reason": "输入全不相同时，逐项查列表会做平方级比较"
+              },
+              "effort": "low",
+              "risk": "med",
+              "verify": "对比 1000 和 10000 个不同整数的耗时并核对顺序",
+              "search_hints": [
+                "python deduplication"
+              ]
+            },
+            {
+              "id": "C03",
+              "category": "reinvented_wheel",
+              "title": "评估重试库能否简化退避逻辑",
+              "locations": [
+                "main.py:32"
+              ],
+              "evidence": "time.sleep(2 ** attempt)",
+              "impact": {
+                "level": "low",
+                "reason": "统一重试策略，减少重复逻辑"
+              },
+              "effort": "med",
+              "risk": "med",
+              "verify": "模拟连续超时并确认第三次抛出异常",
+              "search_hints": [
+                "python retry backoff"
+              ]
+            }
+          ]
+        },
+        "scout": {
+          "_by_id": {
+            "project": {
+              "queries": [
+                "python cli"
+              ]
+            },
+            "C01": {
+              "queries": [
+                "python lru cache"
+              ],
+              "packages": [
+                "cachetools"
+              ]
+            },
+            "C02": {
+              "queries": [
+                "python deduplication"
+              ]
+            },
+            "C03": {
+              "queries": [
+                "python retry backoff"
+              ],
+              "packages": [
+                "tenacity"
+              ]
+            },
+            "G01": {
+              "queries": [
+                "python argparse"
+              ]
+            }
+          }
+        },
+        "compare": {
+          "comparisons": [
+            {
+              "url": "https://github.com/example/cli-demo",
+              "name": "示例命令行工具",
+              "difference": "示例提供参数帮助，本项目静默忽略非法参数。"
+            }
+          ],
+          "feature_gaps": [
+            {
+              "id": "G01",
+              "category": "feature_gap",
+              "url": "https://github.com/example/cli-demo",
+              "title": "增加参数帮助和错误提示",
+              "locations": [
+                "main.py:36"
+              ],
+              "evidence": "if s.isdecimal()",
+              "impact": {
+                "level": "med",
+                "reason": "非法参数现在会被静默丢弃"
+              },
+              "effort": "low",
+              "risk": "low",
+              "verify": "使用 --help 和非法参数检查提示及退出码",
+              "search_hints": [
+                "python argparse"
+              ]
+            }
+          ]
+        },
+        "judge": {
+          "_by_id": {
+            "C01": {
+              "verdict": "replace_with_library",
+              "reason": "纯函数可用 functools.lru_cache(maxsize=32)。",
+              "refs": [
+                {
+                  "name": "functools.lru_cache",
+                  "kind": "stdlib",
+                  "url": "https://docs.python.org/3/library/functools.html#functools.lru_cache",
+                  "why_relevant": "提供相同的容量上限和淘汰策略"
+                }
+              ],
+              "problem": "手动维护缓存淘汰顺序容易出错。",
+              "expected_gain": "标准库可以接管全部淘汰逻辑。",
+              "cost": "需要确认参数可哈希且函数结果可复用。"
+            },
+            "C02": {
+              "verdict": "write_ourselves",
+              "reason": "当前输入是整数，可用 dict.fromkeys 保序，先确认接口是否接受不可哈希对象。",
+              "refs": [],
+              "problem": "列表每次都要从头查重。",
+              "expected_gain": "整数保序去重有望从平方级降到平均线性。",
+              "cost": "需额外存储哈希表，并限定可哈希输入。"
+            },
+            "C03": {
+              "verdict": "no_action",
+              "reason": "只有三次固定重试，引入依赖的收益有限。",
+              "refs": [
+                {
+                  "name": "tenacity",
+                  "kind": "library",
+                  "url": "https://pypi.org/project/tenacity/",
+                  "why_relevant": "提供可配置的退避和停止条件"
+                }
+              ],
+              "problem": "重试间隔和次数写死。",
+              "expected_gain": "引入库可配置重试策略，但当前收益有限。",
+              "cost": "多一个需要升级和维护的依赖。"
+            },
+            "G01": {
+              "verdict": "adapt_implementation",
+              "reason": "借鉴帮助提示的交互方式，用 argparse 自行实现。",
+              "refs": [
+                {
+                  "name": "示例命令行工具",
+                  "kind": "repo",
+                  "url": "https://github.com/example/cli-demo",
+                  "why_relevant": "提供帮助和参数校验"
+                }
+              ],
+              "problem": "非法参数被静默忽略。",
+              "expected_gain": "用户可在一次运行内看懂错误和帮助。",
+              "cost": "旧脚本依赖的退出码可能改变。"
+            }
+          }
+        }
+      }
+    }
+  },
+  "search": {
+    "providers": [
+      "github",
+      "pypi",
+      "npm"
+    ],
+    "fixtures": {
+      "github": {
+        "python cli": [
+          {
+            "name": "示例命令行工具",
+            "url": "https://github.com/example/cli-demo",
+            "kind": "repo",
+            "license": "GPL-3.0-only",
+            "stars": 123,
+            "last_update": "2021-01-01",
+            "archived": true,
+            "pinned_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "description": "演示数据，支持自动帮助和参数校验"
+          }
+        ]
+      },
+      "pypi": {
+        "tenacity": [
+          {
+            "name": "tenacity",
+            "url": "https://pypi.org/project/tenacity/",
+            "kind": "library",
+            "license": "Apache-2.0",
+            "last_update": "2025-09-01",
+            "description": "模拟的重试库元数据"
+          }
+        ]
+      },
+      "npm": {}
+    }
+  }
+}

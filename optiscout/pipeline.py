@@ -1,0 +1,499 @@
+"""阶段边界、断点和调用记录。"""
+import json
+import tempfile
+from dataclasses import dataclass, fields
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from .backends import Backend, repair_prompt
+from .common import check_path, config, digest, number, prompt, read, save, validate_config
+from .privacy import Sanitizer, redact, safe_data
+from .records import event_rows, list_runs, load_run_state, optional, read_events
+from .report import build_report_data, markdown
+from .scan import assign_id, baseline, excerpts, extract_remotes, profile, verify
+from .snapshot import diff_snapshots, snapshot_target
+from .scout import scout
+from .search import Search
+from .winutil import expand
+
+STAGES = ("scan", "scout", "report")
+
+
+class BudgetExceeded(RuntimeError):
+    """由调用方的预算控制器发出，保留断点，不能把未查完标为成功。"""
+
+
+@dataclass
+class RunOptions:
+    command: str = "run"
+    target: str | None = "."
+    config: str | None = None
+    run_dir: str | None = None
+    only: str | None = None
+    max_candidates: int | None = None
+    offline: bool = False
+    dry_run: bool = False
+    baseline: bool = False
+    test: str | None = None
+    bench: str | None = None
+    timeout: float | None = None
+    json_output: bool = False
+    verbose_md: bool = False
+    on_event: Callable[[dict], None] | None = None
+
+    @classmethod
+    def for_probe(cls, provider: str, query: str, **kwargs) -> "RunOptions":
+        options = cls(command="probe", **kwargs)
+        options._probe = (provider, query)
+        return options
+
+    @classmethod
+    def from_args(cls, args) -> "RunOptions":
+        options = cls(**{f.name: getattr(args, f.name) for f in fields(cls) if hasattr(args, f.name)})
+        if options.command == "probe":
+            options._probe = (getattr(args, "provider", None), getattr(args, "query", None))
+        return options
+
+
+def now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def new_run(cfg, root):
+    parent = Path(expand(cfg["record_root"])).resolve()
+    check_path(parent)
+    name = datetime.now().strftime("%Y-%m-%d_%H%M%S_") + (root.name or "project")
+    for n in range(1000):
+        path = parent / (name if not n else f"{name}_{n}")
+        try:
+            path.mkdir(parents=True)
+            return path
+        except FileExistsError:
+            continue
+    raise ValueError("无法创建独立运行目录")
+
+
+class Pipeline:
+    def __init__(self, options, cfg):
+        args = options if isinstance(options, RunOptions) else RunOptions.from_args(options)
+        self.args = self.options = args
+        self.cfg = cfg
+        validate_config(cfg)
+        if args.command not in (*STAGES, "run", "probe"):
+            raise ValueError("该命令尚未开放")
+        self.limit = args.max_candidates if args.max_candidates is not None else cfg["max_candidates"]
+        number(self.limit, "max_candidates", integer=True, zero=True)
+        if args.timeout is not None:
+            number(args.timeout, "timeout")
+        existing = args.command in ("scout", "report")
+        root = check_path(Path(args.target or ".").resolve()) if not existing else None
+        if root and not root.is_dir():
+            raise ValueError("目标目录不存在")
+        path = args.run_dir or (args.target if existing else None)
+        self.folder = Path(path).resolve() if path else new_run(cfg, root)
+        check_path(self.folder)
+        if self.folder == root:
+            raise ValueError("运行目录不能等于目标目录")
+        state_path = self.folder / "state.json"
+        if state_path.is_file():
+            self.state = read(state_path)
+            if (self.state.get("kind") == "probe") != (args.command == "probe"):
+                raise ValueError("试查和项目运行必须使用不同目录")
+            self.state.pop("schema_version")
+            if root and str(root) != self.state["target"]:
+                raise ValueError("运行目录对应了不同的目标")
+            root = Path(self.state["target"])
+        elif existing:
+            raise ValueError("找不到运行记录")
+        else:
+            self.state = dict(target=str(root), stages={})
+        self.root = check_path(root)
+        if root.is_relative_to(self.folder):
+            raise ValueError("运行目录不能包含目标目录")
+        self.input_dir = self.folder
+        self.input_state = self.state
+        if args.dry_run and state_path.exists() and not self.state.get("dry"):
+            self.folder = self.folder / "preview"
+            self.state = dict(target=str(root), stages={}, preview_of=str(self.input_dir))
+        self.folder.mkdir(parents=True, exist_ok=True)
+        for name in ("calls", "search_cache"):
+            (self.folder / name).mkdir(exist_ok=True)
+        self.state["dry"] = args.dry_run
+        self.models = {k: Backend(k, v, self.folder / "calls") for k, v in cfg["backends"].items()}
+        for backend in self.models.values():
+            # 由流水线发起重试，逐次执行独立的快照检查。
+            backend.json_repair_retry = False
+        self.probe_data = None
+        self.scope = args.only
+        self.serial = 0
+        self.retry_stage = False
+        self.seq = max((e["seq"] for e in event_rows(self.folder)), default=0)
+        self.state.setdefault("created", now())
+        self.state.setdefault("head", None)
+        self.state.setdefault("project_key", None)
+        self.state.setdefault("tamper_warning", None)
+        self.state.setdefault("kind", "probe" if args.command == "probe" else "run")
+        self.state.update(project_name=redact(root.name), status="running", current_stage=None,
+                          finished=None, error=None, progress=dict(stage_index=0, stage_total=3,
+                          current=0, total=3, label="准备运行"))
+        if args.command in ("run", "scan", "probe") or "simulated" not in self.state:
+            self.state["simulated"] = "fixtures" in cfg["search"] or any(
+                cfg["roles"][k] == "fake" for k in ("analyst", "judge", "scout"))
+
+    def stage_options(self, stage):
+        cfg, args = self.cfg, self.args
+        folder = self.folder if args.command == "run" else self.input_dir
+
+        def backend(role):
+            name = cfg["roles"][role]
+            options = cfg["backends"].get(name, {})
+            if name == "fake":
+                roles = {"analyst": ["analyst"], "scout": ["scout", "web"], "judge": ["judge", "compare"]}
+                options = {key: options.get("script", {}).get(key) for key in roles[role]}
+            return name, options
+
+        common = [self.limit, args.dry_run]
+        if stage == "probe":
+            return digest([*common, args.offline, getattr(args, "_probe", None)])
+        if stage == "scan":
+            return digest([*common, backend("analyst"), cfg["max_file_bytes"], cfg["source_chars"],
+                           args.offline, args.baseline, cfg["baseline"] if args.baseline else None,
+                           args.test, args.bench, args.timeout])
+        meta = optional(folder / "profile.json")
+        data = optional(folder / "candidates.json") or {}
+        if stage == "scout":
+            # feature_gaps 和 reference_set 是本阶段写回的派生数据。
+            return digest([*common, backend("scout"), backend("judge"), cfg["search"], cfg["private_terms"],
+                           cfg["public_terms"], cfg["max_feature_gaps"], cfg["judge_batch_size"],
+                           self.scope, args.offline, meta, data.get("candidates")])
+        return digest([*common, self.scope, meta, data, optional(folder / "references.json"),
+                       optional(folder / "queries.json")])
+
+    def store(self):
+        self.state["updated"] = now()
+        save(self.folder / "state.json", **self.state)
+
+    def log(self, message):
+        with (self.folder / "log.txt").open("a", encoding="utf8") as f:
+            f.write(f"{now()} {redact(message)}\n")
+
+    def event(self, event, message, *, current=None, total=None, **data):
+        self.seq += 1
+        progress = self.state["progress"]
+        if current is not None:
+            progress.update(current=current, total=total, label=message)
+            self.store()
+        row = safe_data(dict(ts=now(), seq=self.seq, stage=self.state.get("current_stage"), event=event,
+                             message=message, current=progress["current"], total=progress["total"], data=data))
+        path = self.folder / "events.jsonl"
+        with path.open("a+b") as stream:
+            if stream.tell():
+                stream.seek(-1, 2)
+                if stream.read(1) != b"\n":
+                    stream.write(b"\n")
+            stream.write((json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf8"))
+            stream.flush()
+        if self.args.on_event:
+            try:
+                self.args.on_event(row)
+            except Exception:
+                self.log("事件订阅方处理失败")
+
+    def search_event(self, provider, query):
+        self.event("search_query", "发起检索" if query else "检索词已拦截", provider=provider)
+
+    def progress(self, current, total):
+        self.event("candidate_progress", f"正在评审参考方案（{current}/{total}）", current=current, total=total)
+
+    def guarded_call(self, backend, message, cwd, role):
+        self.event("model_start", "开始模型调用", role=role)
+        before = snapshot_target(self.root, self.folder)
+        try:
+            result = backend.call(message, cwd=cwd, role=role, mode="web" if role == "web" else "read",
+                                  timeout=self.cfg["search"].get("web_timeout", self.cfg["timeout"])
+                                  if role == "web" else self.cfg["timeout"], expect_json=True)
+        except (Exception, KeyboardInterrupt):
+            self.event("model_failed", "模型调用异常中止", role=role)
+            raise
+        finally:
+            diff = diff_snapshots(before, snapshot_target(self.root, self.folder))
+            if diff.pop("changed"):
+                changed = sorted(set(diff["added"] + diff["modified"] + diff["deleted"]))
+                self.state["tamper_warning"] = dict(stage=self.state.get("current_stage"), role=role,
+                                                    changed=changed, **diff)
+                self.store()
+                msg = f"{role} 只读调用期间目标发生变动，已保留现场，未自动回滚"
+                self.log(msg)
+                self.event("tamper_detected", msg, role=role, count=len(changed))
+                self.event("model_failed", "只读调用结果已作废", role=role)
+                raise RuntimeError(msg + "。涉及 " + ("、".join(changed[:8]) or "Git 状态")) from None
+        self.event("model_done" if result.ok else "model_failed",
+                   "模型调用完成" if result.ok else "模型调用失败", role=role)
+        return result
+
+    def invoke(self, backend, role, message):
+        if role == "web":
+            with tempfile.TemporaryDirectory(prefix="optiscout-web-") as tmp:
+                work = Path(tmp).resolve()
+                if work.is_relative_to(self.root) or work.is_relative_to(self.folder):
+                    raise RuntimeError("无法建立独立网页搜索目录")
+                original = backend.calls
+                backend.calls = work
+                try:
+                    result = self.guarded_call(backend, message, work, role)
+                    if result.raw_file:
+                        raw = Path(result.raw_file).resolve()
+                        if raw.parent == work and raw.is_file():
+                            data = safe_data(read(raw))
+                            data.pop("schema_version", None)
+                            save(self.folder / "calls" / raw.name, **data)
+                    return result
+                finally:
+                    backend.calls = original
+        work = self.root if role == "analyst" else self.folder / "calls" / "work"
+        if role != "analyst":
+            work.mkdir(exist_ok=True)
+        return self.guarded_call(backend, message, work, role)
+
+    def model(self, role, data):
+        mapped = {"compare": "judge", "web": "scout"}.get(role, role)
+        name = self.cfg["roles"][mapped]
+        message = prompt(role, data)
+        self.serial += 1
+        if self.args.dry_run or name == "none" or (self.args.offline and name != "fake"):
+            path = self.folder / "calls" / f"{self.serial:03}-{role}.prompt.md"
+            if role != "web":
+                path.write_text(message, encoding="utf8")
+            return {}
+        options = self.cfg["backends"][name]
+        if name == "fake":
+            options = options.get("script", {}).get(role)
+        key = digest([name, options, role, message])
+        checkpoint = self.folder / "calls" / f"{key}.answer.json"
+        if self.retry_stage and role != "web" and checkpoint.is_file():
+            return read(checkpoint)["data"]
+        backend = self.models[name]
+        result = self.invoke(backend, role, message)
+        repaired = (not result.ok and name != "fake" and self.cfg["json_repair_retry"]
+                    and result.error.startswith("响应 JSON 格式错误"))
+        if repaired:
+            result = self.invoke(backend, role, repair_prompt(result.text))
+        if not result.ok:
+            self.log(f"{role} 调用失败")
+            retry = "已尝试一次格式修复" if repaired else "未自动重试"
+            raise RuntimeError(f"{role} {result.error}，已停止，{retry}")
+        if role != "web":
+            save(checkpoint, data=result.data)
+        return result.data
+
+    def selected(self, items):
+        if self.scope:
+            items = [c for c in items if c.get("id") == self.scope]
+            if not items:
+                raise ValueError("找不到指定候选编号")
+        return items[:self.limit]
+
+    def emit(self, name, title, data):
+        save(self.folder / (name + ".json"), **data)
+        if self.args.verbose_md:
+            markdown(self.folder / (name + ".md"), title, safe_data(data))
+
+    def scan(self):
+        cfg = self.cfg
+        p, source = profile(self.root, cfg, self.folder)
+        if self.args.baseline and not self.args.dry_run and not self.args.offline:
+            commands = dict(cfg["baseline"])
+            for k in ("test", "bench", "timeout"):
+                if getattr(self.args, k) is not None:
+                    commands[k] = getattr(self.args, k)
+            if commands["timeout"] <= 0:
+                raise ValueError("基线超时须为正数")
+            p["baseline"] = baseline(self.root, commands)
+        self.state.update(project_key=p["project_key"], head=p["git"]["head"])
+        self.emit("profile", "项目画像", p)
+        self.event("scan_profile", "项目画像已生成", current=1, total=2, files=p["files"], lines=p["lines"])
+        snippets = excerpts(source, cfg["source_chars"])
+        save(self.folder / "scan_input.json", snippets=snippets, max_candidates=self.limit)
+        # 散列供本地巡逻使用，不将整棵目录的摘要塞入上下文。
+        context = {k: v for k, v in p.items() if k not in ("file_hashes", "project_key")}
+        reply = self.model("analyst", dict(profile=context, snippets=snippets, max_candidates=self.limit))
+        items = reply.get("candidates", [])
+        name = cfg["roles"]["analyst"]
+        expected = not self.args.dry_run and name != "none" and (name == "fake" or not self.args.offline)
+        if not isinstance(items, list) or (expected and "candidates" not in reply):
+            raise ValueError("分析员返回的候选格式错误")
+        checked, seen = [], set()
+        for i, item in enumerate(items):
+            obj = verify(item if isinstance(item, dict) else {"invalid": item}, source, p.get("baseline", []))
+            assign_id(obj, seen, f"invalid-{i+1}")
+            checked.append(obj)
+        self.emit("candidates", "候选与证据复核", dict(candidates=checked, feature_gaps=[]))
+        self.state["head"] = p["git"]["head"]
+
+    def scout(self):
+        folder = self.input_dir
+        if (self.folder / "profile.json").is_file() and self.args.command == "run":
+            folder = self.folder
+        p = read(folder / "profile.json")
+        data = read(folder / "candidates.json")
+        candidates = data["candidates"]
+        previous = {}
+        old_queries = []
+        if self.scope and (folder / "references.json").exists() and data.get("reference_set"):
+            saved = read(folder / "references.json")
+            if data["reference_set"] == saved.get("reference_set"):
+                previous = saved
+                old_queries = read(folder / "queries.json")["queries"]
+        selected = self.selected(candidates + (data.get("feature_gaps", []) if self.scope else []))
+        snippets = read(folder / "scan_input.json")["snippets"]
+        sanitizer = Sanitizer(self.root, self.cfg, p["git"]["remotes"])
+        search = Search(self.cfg["search"], self.folder, sanitizer, self.model, self.args.offline,
+                        self.args.dry_run, self.cfg["roles"]["scout"] == "fake", self.search_event)
+        try:
+            refs = scout(p, selected, search, self.model, snippets, self.cfg["search"],
+                         limit=self.limit, only=self.scope, max_feature_gaps=self.cfg["max_feature_gaps"],
+                         judge_batch_size=self.cfg["judge_batch_size"], progress=self.progress)
+        finally:
+            retained = [q for q in old_queries if q["target"] not in ("project", self.scope)]
+            self.emit("queries", "查询净化记录（仅本地）", dict(queries=retained + search.queries))
+        refs["simulated"] = (self.state.get("simulated", False) or "fixtures" in self.cfg["search"] or
+                             any(self.cfg["roles"][r] == "fake" for r in ("analyst", "scout", "judge")))
+        refs["scope"] = [item["id"] for item in selected]
+        if previous:
+            refs["cards"] += [c for c in previous["cards"] if c["id"] != self.scope]
+            refs["scope"] += [cid for cid in previous["scope"] if cid != self.scope]
+            refs["feature_gaps"] = data.get("feature_gaps", [])
+            refs["simulated"] |= previous.get("simulated", False)
+        refs["reference_set"] = digest(refs)
+        self.emit("references", "参考与竞品", refs)
+        self.emit("candidates", "候选与竞品差距", dict(candidates=candidates, feature_gaps=refs["feature_gaps"],
+                                                     reference_set=refs["reference_set"]))
+
+    def report(self):
+        folder = self.folder if self.args.command == "run" else self.input_dir
+        profile_data = read(folder / "profile.json")
+        candidate_data = read(folder / "candidates.json")
+        items = candidate_data["candidates"] + candidate_data.get("feature_gaps", [])
+        state = self.state if self.args.command == "run" else self.input_state
+        ready = state["stages"].get("scout", {}).get("status") == "done"
+        refs = read(folder / "references.json") if ready else {}
+        if ready and refs.get("reference_set") != candidate_data.get("reference_set"):
+            raise ValueError("候选与参考批次不同，请重跑 scout")
+        queries = read(folder / "queries.json")["queries"] if ready else []
+        if not self.scope and "scope" in refs:
+            items = [c for c in items if c["id"] in refs["scope"] or c.get("category") == "feature_gap"]
+        if self.scope:
+            items = self.selected(items)
+        else:
+            gap_ids = {g["id"] for g in candidate_data.get("feature_gaps", [])}
+            items = [c for c in items if c["id"] not in gap_ids][:self.limit] + [
+                c for c in items if c["id"] in gap_ids]
+        queries = [q for q in queries if q["target"] in {"project", *(c["id"] for c in items)}]
+        save(self.folder / "report_input.json", candidates=[c["id"] for c in items],
+             profile=digest(profile_data), references=digest(refs))
+        refs.setdefault("simulated", self.state["simulated"])
+        data = build_report_data(profile_data, items, refs, queries, run_dir=self.folder)
+        (self.folder / "report.md").write_text(data["markdown"], "utf8")
+        save(self.folder / "report.json", **data)
+
+    def probe(self):
+        provider, query = getattr(self.args, "_probe", (None, None))
+        if not provider or not query:
+            raise ValueError("试查需要指定后端和查询词")
+        search = Search(self.cfg["search"], self.folder, Sanitizer(self.root, self.cfg, extract_remotes(self.root)),
+                        self.model, self.args.offline, self.args.dry_run, self.cfg["roles"]["scout"] == "fake",
+                        self.search_event)
+        try:
+            hits = search.query(provider, query, "probe")
+        finally:
+            self.emit("queries", "试查净化记录（仅本地）", dict(queries=search.queries))
+        status = search.queries[0]["status"]
+        if status not in ("已查询", "模拟", "缓存", "预演"):
+            raise RuntimeError("试查未完成，" + status)
+        self.probe_data = dict(results=hits, query_status=status)
+
+    def execute(self):
+        stages = self.state["stages"]
+        labels = {"scan": "扫描项目", "scout": "查找参考", "report": "生成报告"}
+        outputs = {"scan": ["profile.json", "candidates.json", "scan_input.json"],
+                   "scout": ["queries.json", "references.json"], "report": ["report.md", "report.json"]}
+        if self.state.get("tamper_warning"):
+            raise RuntimeError("上次只读检查发现变动，已保留现场，未自动回滚。请人工检查后使用新运行目录")
+        sequence = ("probe",) if self.args.command == "probe" else STAGES
+        labels["probe"] = "试查公开参考"
+        self.state["progress"]["stage_total"] = len(sequence)
+        self.event("run_start", "开始运行", current=0, total=len(sequence))
+        for index, stage in enumerate(sequence, 1):
+            if self.args.command not in ("run", stage):
+                continue
+            self.state["current_stage"] = stage
+            self.state["progress"]["stage_index"] = index
+            old = stages.get(stage, {})
+            fingerprint = self.stage_options(stage)
+            if (self.args.command == "run" and old.get("status") == "done"
+                    and old.get("options") == fingerprint
+                    and all((self.folder / name).is_file() for name in outputs[stage])):
+                if self.args.verbose_md:
+                    names = {"scan": ["profile", "candidates"], "scout": ["queries", "references"]}
+                    titles = {"profile": "项目画像", "candidates": "候选与证据复核",
+                              "queries": "查询净化记录（仅本地）", "references": "参考与竞品"}
+                    for name in names.get(stage, []):
+                        markdown(self.folder / (name + ".md"), titles[name],
+                                 safe_data(read(self.folder / (name + ".json"))))
+                self.log(f"{stage} 复用完成记录")
+                self.event("stage_reuse", "复用已完成阶段", current=1, total=1)
+                continue
+            self.retry_stage = old.get("status") in ("running", "failed", "partial") and old.get("options") == fingerprint
+            for downstream in sequence[index:]:
+                stages.pop(downstream, None)
+            stages[stage] = dict(status="running", options=fingerprint, started=now(), finished=None)
+            self.event("stage_start", "开始" + labels[stage], current=0, total=1)
+            self.log(f"{stage} 开始")
+            try:
+                upstream = self.input_state if self.args.command != "run" else self.state
+                if stage in ("report", "scout") and upstream["stages"].get("scan", {}).get("status") != "done":
+                    raise ValueError("请先完成 scan 画像与候选复核")
+                getattr(self, stage)()
+            except (Exception, KeyboardInterrupt) as exc:
+                status = "partial" if isinstance(exc, (KeyboardInterrupt, BudgetExceeded)) else "failed"
+                message = "用户中断，已保留进度" if status == "partial" else "阶段执行失败"
+                if isinstance(exc, BudgetExceeded):
+                    message = "预算已用完，未查完，已保留进度"
+                    self.event("budget_exceeded", message)
+                if self.state.get("tamper_warning"):
+                    message = "目标目录发生变动，已保留现场，未自动回滚"
+                stages[stage].update(status=status, finished=now())
+                self.state.update(status=status, finished=now(), error=dict(type=type(exc).__name__, message=message))
+                self.store()
+                self.log(f"{stage} 中断")
+                self.event("stage_failed", message)
+                self.event("run_" + status, message)
+                raise
+            stages[stage].update(status="done", finished=now())
+            self.event("stage_done", labels[stage] + "完成", current=1, total=1)
+            self.log(f"{stage} 完成")
+        self.state.update(status="done", finished=now())
+        self.event("run_done", "运行完成", current=len(sequence), total=len(sequence))
+        return self.folder
+
+    def result(self):
+        ready = self.state["stages"].get("report", {}).get("status") == "done"
+        report = optional(self.folder / "report.json") if ready else None
+        return dict(ok=self.state["status"] == "done", run_dir=str(self.folder), status=self.state["status"],
+                    stages=self.state["stages"], tamper_warning=self.state.get("tamper_warning"),
+                    report_path=str(self.folder / "report.md") if report else None, report=report,
+                    **(self.probe_data or {}))
+
+
+def run_pipeline(options: RunOptions, cfg: dict | None = None) -> dict:
+    pipeline = None
+    try:
+        pipeline = Pipeline(options, cfg if cfg is not None else config(options.config))
+        pipeline.execute()
+        return pipeline.result()
+    except (Exception, KeyboardInterrupt) as exc:
+        result = pipeline.result() if pipeline else dict(run_dir=None, stages={}, tamper_warning=None,
+                                                       report_path=None, report=None)
+        status = "partial" if isinstance(exc, (KeyboardInterrupt, BudgetExceeded)) else "failed"
+        return dict(result, ok=False, status=status, error=dict(type=type(exc).__name__, message=redact(exc)))
