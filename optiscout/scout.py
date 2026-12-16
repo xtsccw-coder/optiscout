@@ -213,4 +213,8 @@ def scout(profile, candidates, search, model, source, cfg, *, limit, only,
             cards.append(result)
             if progress:
                 progress(i, len(jobs))
-    return dict(cards=cards, competitors=peers, comparisons=comparisons, feature_gaps=gaps)
+    verified_peers = [
+        dict(p, status="verified" if valid_url(p.get("url")) else "unverified", link_safe=bool(valid_url(p.get("url"))))
+        for p in peers
+    ]
+    return dict(cards=cards, competitors=verified_peers, comparisons=comparisons, feature_gaps=gaps)

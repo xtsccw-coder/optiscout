@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>优化侦察面板 · optiscout</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<style>html,body{background:#0b0e14;margin:0}</style>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="/static/icon.svg" alt="" width="36" height="36">
+      <div>
+        <b data-i18n="app_name">优化侦察面板</b>
+        <small data-i18n="app_sub">optiscout · 做法升级的 Dependabot</small>
+      </div>
+    </div>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="q" type="search" autocomplete="off" data-i18n-ph="search" placeholder="搜索项目或运行记录">
+    </label>
+    <div class="proj-filter" id="projFilter"></div>
+    <nav class="run-list" id="runs"></nav>
+    <footer class="side-foot">
+      <span class="conn" id="conn"><i></i><span></span></span>
+      <span class="spacer"></span>
+      <button class="icon-btn" data-act="theme" data-theme-btn title="切换主题"></button>
+      <button class="icon-btn txt" data-act="lang" data-lang-btn>EN</button>
+    </footer>
+  </aside>
+
+  <main class="main">
+    <div class="main-top">
+      <div class="mobile-bar">
+        <select id="runSel" aria-label="运行记录"></select>
+        <button class="icon-btn" data-act="theme" data-theme-btn title="切换主题"></button>
+        <button class="icon-btn txt" data-act="lang" data-lang-btn>EN</button>
+      </div>
+      <header class="run-head" id="head"></header>
+      <div id="stepper"></div>
+      <div id="banner"></div>
+      <nav class="tabs" id="tabs"></nav>
+    </div>
+    <section class="view" id="view"></section>
+  </main>
+
+  <aside class="rail" id="rail"></aside>
+</div>
+
+<div class="scrim" id="scrim" data-act="close" hidden></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <header class="drawer-head" id="drawerHead"></header>
+  <nav class="drawer-tabs" id="drawerTabs"></nav>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

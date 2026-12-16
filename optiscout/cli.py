@@ -1,13 +1,24 @@
 import argparse
 import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
+from .autoconfig import ensure_local_config, find_gh
 from .backends import Backend
-from .common import config, validate_improve_roles
+from .common import ROOT, check_path, config, validate_improve_roles
 from .improve import improve
-from .pipeline import Pipeline
+from .pipeline import BudgetExceeded, Pipeline, RunOptions
 from .plan import plan
 from .privacy import redact
+from .records import build_resume_cmd, extract_resume_options, optional
+from .winutil import expand
+
+COMMANDS = ("doctor", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve")
+VALUE_FLAGS = {"--config", "--run-dir", "--only", "--max-candidates", "--test", "--bench", "--timeout", "--port", "--run"}
+STAGE_META = {"scan": (1, 3, "扫描项目"), "scout": (2, 3, "查找参考"), "report": (3, 3, "生成报告"), "probe": (1, 1, "试查参考")}
+ROLE_LABELS = {"analyst": "分析员", "scout": "侦察员", "compare": "竞品对比", "judge": "评审员", "web": "网页检索"}
 
 
 class Parser(argparse.ArgumentParser):
@@ -15,33 +26,59 @@ class Parser(argparse.ArgumentParser):
         raise ValueError("参数错误，请用 --help 查看命令和可选项。")
 
     def format_help(self):
-        return super().format_help().replace("usage:", "用法").replace("options:", "选项").replace(
-            "positional arguments:", "命令和参数").replace("show this help message and exit", "显示帮助并退出")
+        return (
+            super()
+            .format_help()
+            .replace("usage:", "用法:")
+            .replace("options:", "选项:")
+            .replace("positional arguments:", "命令和参数:")
+            .replace("show this help message and exit", "显示帮助并退出")
+        )
+
+
+def _add_options(target, *, suppress=False, hide_advanced=False):
+    default = argparse.SUPPRESS if suppress else None
+    basic = target.add_argument_group("常用选项", argument_default=default)
+    basic.add_argument("--config", help="指定配置文件（默认自动使用 config.local.json）")
+    basic.add_argument("--run-dir", help="指定运行目录，用于断点续跑")
+    basic.add_argument("--max-candidates", type=int, help="最多处理多少条候选")
+    basic.add_argument("--open", dest="open_report", action="store_true", help="完成后自动打开本地网页面板查看报告")
+    basic.add_argument("--json", dest="json_output", action="store_true", help="仅输出单个 JSON 对象（供脚本/前端调用）")
+
+    adv_help = lambda text: argparse.SUPPRESS if hide_advanced else text
+    adv = target.add_argument_group(None if hide_advanced else "高级选项", argument_default=default)
+    adv.add_argument("--only", help=adv_help("只处理指定候选编号"))
+    adv.add_argument("--verbose-md", action="store_true", help=adv_help("额外生成中间阶段 Markdown"))
+    adv.add_argument("--offline", action="store_true", help=adv_help("只用假模型、假数据或本地缓存，不执行基线"))
+    adv.add_argument("--dry-run", action="store_true", help=adv_help("只预演，不调模型、不联网、不执行基线"))
+    adv.add_argument("--baseline", action="store_true", help=adv_help("执行明确配置的基线命令"))
+    adv.add_argument("--test", help=adv_help("测试基线命令"))
+    adv.add_argument("--bench", help=adv_help("性能基线命令"))
+    adv.add_argument("--timeout", type=float, help=adv_help("基线超时秒数"))
 
 
 def parser():
-    p = Parser(prog="optiscout", description="只读项目画像、优化建议与公开参考检索")
-    def common(target, suppress=False):
-        group = target.add_argument_group("通用选项", argument_default=argparse.SUPPRESS if suppress else None)
-        for flag, help_text in [("config", "替代本机配置的 JSON 文件"), ("run-dir", "指定运行目录，用于续跑"),
-                                ("only", "只处理指定候选编号")]:
-            group.add_argument("--" + flag, help=help_text)
-        group.add_argument("--max-candidates", type=int, help="最多处理多少条候选")
-        group.add_argument("--json", dest="json_output", action="store_true", help="只输出一个 JSON 对象")
-        group.add_argument("--verbose-md", action="store_true", help="额外生成中间阶段 Markdown")
-        group.add_argument("--offline", action="store_true", help="只用假模型、假数据或本地缓存，不执行基线")
-        group.add_argument("--dry-run", action="store_true", help="只预演，不调模型、不联网、不执行基线")
-        group.add_argument("--baseline", action="store_true", help="执行明确配置的基线命令")
-        group.add_argument("--test", help="测试基线命令")
-        group.add_argument("--bench", help="性能基线命令")
-        group.add_argument("--timeout", type=float, help="基线超时秒数")
-    common(p)
+    p = Parser(
+        prog="optiscout",
+        description="optiscout — 持续替你的项目寻找更好的实现（直接传项目目录即可一键侦察：optiscout <目录>）",
+    )
+    _add_options(p, suppress=False, hide_advanced=True)
     subs = p.add_subparsers(dest="command", required=True, parser_class=Parser)
-    for cmd, desc in {"doctor": "本地检查，不请求模型", "scan": "生成画像和候选", "scout": "查找参考",
-                      "report": "生成中文报告", "run": "顺序执行三阶段", "probe": "试查公开接口",
-                      "plan": "定方案（第二批）", "improve": "改进（第三批）"}.items():
+    descs = {
+        "run": "一键侦察项目（可省略子命令，直接写 optiscout <目录>）",
+        "web": "打开本地网页面板（独立窗口，只读查看结论与进度）",
+        "doctor": "检查本机模型工具与配置状态（不请求模型）",
+        "init": "自动探测本机可用后端并生成 config.local.json（支持 --config 指定目标路径）",
+        "scan": "只执行第 1 阶段：项目画像与候选提取",
+        "scout": "只执行第 2 阶段：公开参考检索与评审",
+        "report": "只执行第 3 阶段：生成中文优化报告",
+        "probe": "试查公开检索接口（默认不建运行目录）",
+        "plan": "定方案（第二批开放）",
+        "improve": "按批准方案改进（第三批开放）",
+    }
+    for cmd, desc in descs.items():
         sub = subs.add_parser(cmd, help=desc, description=desc)
-        common(sub, True)
+        _add_options(sub, suppress=True, hide_advanced=False)
         if cmd in ("run", "scan", "scout", "report"):
             sub.add_argument("target", metavar="目标目录" if cmd in ("run", "scan") else "运行目录")
         elif cmd in ("plan", "improve"):
@@ -49,7 +86,121 @@ def parser():
         elif cmd == "probe":
             sub.add_argument("provider", choices=("github", "pypi", "npm", "web"))
             sub.add_argument("query", metavar="查询词")
+        elif cmd == "web":
+            sub.add_argument("--port", type=int, default=8772, help="本地端口，默认 8772，被占用时自动换一个")
+            sub.add_argument("--browser", action="store_true", help="用默认浏览器打开，不开独立窗口")
+            sub.add_argument("--no-open", action="store_true", help="只启动本地只读服务，不自动弹窗")
+            sub.add_argument("--run", dest="web_run", help="打开后直接定位到指定运行目录或运行编号")
+        elif cmd == "init":
+            sub.add_argument("--force", action="store_true", help="覆盖已有的目标配置文件")
     return p
+
+
+def _format_help_for(command: str | None) -> str:
+    p = parser()
+    if command:
+        for action in p._actions:
+            if isinstance(action, argparse._SubParsersAction) and command in action.choices:
+                return action.choices[command].format_help()
+    return p.format_help()
+
+
+def _looks_like_path(token: str) -> bool:
+    return any(sep in token for sep in ("\\", "/", ":")) or token.startswith(".")
+
+
+def _has_flag(argv: list[str], flag: str) -> bool:
+    return any(tok == flag or tok.startswith(flag + "=") for tok in argv)
+
+
+def normalize_argv(argv: list[str]) -> list[str] | None:
+    """支持 `optiscout <目录>` 直接开跑、已有运行目录安全续跑、空参数输出简明上手提示。"""
+    if not argv:
+        return None
+    if any(tok in ("-h", "--help") for tok in argv):
+        return argv
+    has_run_dir = _has_flag(argv, "--run-dir")
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            break
+        if tok in VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if not tok.strip():
+            raise ValueError("目标目录不能为空，请传入有效的项目目录路径。")
+        if tok in COMMANDS:
+            return argv
+        candidate = Path(tok)
+        if candidate.is_dir():
+            state = optional(candidate / "state.json")
+            if (
+                not has_run_dir
+                and isinstance(state, dict)
+                and state.get("kind") != "probe"
+                and isinstance(state.get("target"), str)
+                and isinstance(state.get("stages"), dict)
+            ):
+                resumed = extract_resume_options(state, folder=candidate)
+                extra: list[str] = []
+                if resumed["offline"] and not _has_flag(argv, "--offline"):
+                    extra.append("--offline")
+                if resumed["dry_run"] and not _has_flag(argv, "--dry-run"):
+                    extra.append("--dry-run")
+                if resumed["config"] and not _has_flag(argv, "--config"):
+                    extra += ["--config", resumed["config"]]
+                if resumed["only"] and not _has_flag(argv, "--only"):
+                    extra += ["--only", resumed["only"]]
+                if resumed["max_candidates"] is not None and not _has_flag(argv, "--max-candidates"):
+                    extra += ["--max-candidates", str(resumed["max_candidates"])]
+                return argv[:i] + ["run", state["target"], "--run-dir", str(candidate.resolve())] + argv[i + 1:] + extra
+            return argv[:i] + ["run", tok] + argv[i + 1:]
+        if _looks_like_path(tok):
+            raise ValueError(f"目标目录不存在：{tok}")
+        raise ValueError(f"未知命令或不存在的目录：{tok}。若要侦察目录请确认路径存在，或用 --help 查看可用命令。")
+    return argv
+
+
+def apply_saved_resume_options(args, raw_argv: list[str]) -> dict | None:
+    """N1：全部显式续跑入口（run/scan --run-dir、scout/report <dir>、直接传目录）共用同一套选项恢复。
+
+    在自动初始化和读取配置之前调用，把原运行记录的 offline/dry_run/config/only/max_candidates 应用到实际 args，
+    防止离线或历史未知模式运行被静默升级为真实模型调用。
+    """
+    if args.command in ("scout", "report"):
+        resume_dir = Path(args.target)
+    elif args.command in ("run", "scan") and args.run_dir:
+        resume_dir = Path(args.run_dir)
+    else:
+        return None
+    if not resume_dir.is_dir():
+        return None
+    state = optional(resume_dir / "state.json")
+    if not isinstance(state, dict) or state.get("kind") == "probe":
+        return None
+    saved = extract_resume_options(state, folder=resume_dir)
+    if saved["offline"] and not _has_flag(raw_argv, "--offline"):
+        args.offline = True
+    if saved["dry_run"] and not _has_flag(raw_argv, "--dry-run"):
+        args.dry_run = True
+    if saved["config"] and not _has_flag(raw_argv, "--config"):
+        args.config = saved["config"]
+    if saved["only"] and not _has_flag(raw_argv, "--only"):
+        args.only = saved["only"]
+    if saved["max_candidates"] is not None and not _has_flag(raw_argv, "--max-candidates"):
+        args.max_candidates = saved["max_candidates"]
+    return state
+
+
+def print_quickstart():
+    print("optiscout — 持续替你的项目寻找更好的实现（做法升级的 Dependabot）")
+    print("  直接侦察项目：optiscout <项目目录>      （拖拽一键侦察请用 optiscout-drop.cmd）")
+    print("  打开网页面板：optiscout web             （独立窗口，只读查看结论与实时进度）")
+    print("  自动探测配置：optiscout init            （检查环境用 optiscout doctor，完整帮助用 --help）")
 
 
 def doctor(cfg):
@@ -60,37 +211,263 @@ def doctor(cfg):
     return data
 
 
-def error_info(exc):
-    hint = "核对配置和目录，查看运行日志后重试。"
+class ProgressPrinter:
+    def __init__(self, stream=None):
+        self.stream = stream or sys.stdout
+        self._last_search = ""
+
+    def __call__(self, row: dict):
+        event = row.get("event")
+        stage = row.get("stage") or ""
+        idx, total, label = STAGE_META.get(stage, (0, 3, stage or "运行"))
+        prefix = f"[{idx}/{total} {label}]" if idx else "[optiscout]"
+        msg = row.get("message") or ""
+        data = row.get("data") or {}
+        line = None
+        if event == "stage_start":
+            line = f"{prefix} {msg}…"
+        elif event == "stage_reuse":
+            line = f"{prefix} 已完成，直接复用上次结果"
+        elif event == "scan_profile":
+            line = f"{prefix} 已扫描 {data.get('files', 0)} 个文本文件（{data.get('lines', 0)} 行），正在分析优化点…"
+        elif event == "model_start":
+            role = ROLE_LABELS.get(data.get("role", ""), data.get("role", "模型"))
+            line = f"  · 正在请 {role} 分析，请稍候…"
+        elif event == "search_query":
+            provider = data.get("provider", "")
+            key = f"{stage}:{provider}:{msg}"
+            if key != self._last_search:
+                self._last_search = key
+                line = f"  · 公开检索（{provider}）：{msg}"
+        elif event == "candidate_progress":
+            cur, tot = row.get("current"), row.get("total")
+            line = f"{prefix} 正在评审参考方案（{cur}/{tot}）…" if tot else f"{prefix} {msg}"
+        elif event == "stage_done":
+            line = f"{prefix} 完成"
+        elif event in ("tamper_detected", "budget_exceeded"):
+            line = f"[警告] {msg}"
+        if line:
+            print(line, file=self.stream, flush=True)
+
+
+def print_summary(report_data: dict, run_dir: str | None):
+    print("")
+    print("=== 一句话结论 ===")
+    print(report_data.get("summary") or "侦察完成。")
+    top3 = report_data.get("top3") or []
+    if top3:
+        print("")
+        print("=== 最值得做的事（Top 3） ===")
+        for idx, item in enumerate(top3, 1):
+            badge = "【别自己写了，用现成库】" if item.get("verdict") == "replace_with_library" else f"[{item.get('verdict_label', '')}]"
+            warn = " [许可警示: GPL/AGPL只借思路]" if item.get("has_gpl_warning") else ""
+            print(f"{idx}. {item['id']} · {item['title']} {badge}{warn}")
+            print(f"   现在哪里不好：{item.get('problem', '待确认')}")
+            print(f"   换了能好多少：{item.get('expected_gain', '待确认')}")
+            print(f"   代价是什么　：{item.get('cost', '待确认')}")
+            if item.get("next_cmd"):
+                print(f"   下一步命令（第二批开放）：{item['next_cmd']}")
+    if run_dir:
+        print("")
+        print(f"完整报告：{Path(run_dir) / 'report.md'}")
+        print(f'网页面板：optiscout web --run "{run_dir}"')
+
+
+def error_info(
+    exc,
+    *,
+    run_dir: str | None = None,
+    target: str | None = None,
+    command: str | None = None,
+    state: dict | None = None,
+    fallback_options: dict | None = None,
+):
+    hint = "请核对配置和目录状态，或用上方续跑命令继续。"
+    resume_cmd = build_resume_cmd(
+        state,
+        fallback_options=fallback_options,
+        command=command,
+        target=target,
+        run_dir=run_dir,
+    )
     if isinstance(exc, FileNotFoundError):
         message = f"找不到文件 {exc.filename or str(exc)}"
-        hint = "检查路径和文件名，或移除 --config 使用默认配置。"
+        hint = "请检查路径和文件名，或移除 --config 使用默认配置。"
     elif isinstance(exc, json.JSONDecodeError):
         message = f"{getattr(exc, 'filename', 'JSON 文件')} 第 {exc.lineno} 行第 {exc.colno} 列格式错误"
-        hint = "请检查双引号、括号和逗号。"
+        hint = "请检查双引号、括号和多余逗号；如是本机配置损坏，可删掉后运行 optiscout init 重建。"
+    elif isinstance(exc, PermissionError):
+        message = f"目录或文件没有访问权限：{exc.filename or redact(exc)}"
+        hint = "请确认文件未被占用，且当前账号有读写权限。"
     elif isinstance(exc, KeyboardInterrupt):
-        message, hint = "运行中断", "使用原运行目录续跑。"
+        message = "已手动中断，已完成阶段和模型答卷均已自动保存"
+        hint = "可直接运行续跑命令从断点继续。"
+    elif isinstance(exc, BudgetExceeded):
+        message = redact(exc) or "已达到本次预算上限，未查完，已保留当前进度"
+        hint = "稍后可使用续跑命令继续完成剩余检查。"
     else:
         message = redact(exc) or "执行失败"
         if "已保留现场" in message:
-            hint = "请先人工检查变动，确认后另建运行目录。"
-    return dict(type=type(exc).__name__, message=redact(message), hint=hint)
+            hint = "目标项目在只读侦察期间发生改动，本次结果已作废且未自动回滚；请人工核对改动后另建运行目录。"
+            resume_cmd = None
+        elif "签名" in message:
+            hint = "请确认 agy.exe 为官方正版安装包，再运行 optiscout doctor 复查。"
+        elif "额度" in message or "限流" in message or "429" in message:
+            hint = "当前模型后端额度用完或触发限流（已按规矩停止未自动重试），请稍候或切换后端后使用续跑命令继续。"
+        elif "网关" in message:
+            hint = "请先启动本机网关服务，确认端口在线后再使用续跑命令继续。"
+        elif "超时" in message:
+            hint = "模型或外部检索响应超时，可直接运行续跑命令（已完成步骤会自动复用）。"
+        elif "未找到可执行文件" in message or "后端未配置" in message or "未探测到允许自动选用" in message:
+            hint = "运行 optiscout init 自动探测本机工具，或运行 optiscout doctor 查看缺失项。"
+        elif "preview/" in message:
+            hint = "请对原运行目录（不含 preview/）执行 report。"
+        elif "请先完成 scan" in message:
+            hint = "请先对目标项目执行 optiscout <项目目录> 或 optiscout scan <项目目录>。"
+    info = dict(type=type(exc).__name__, message=redact(message), hint=hint)
+    if resume_cmd:
+        info["resume_cmd"] = resume_cmd
+    return info
+
+
+def _open_panel_for_run(run_dir: str | None, *, cfg_path: str | None = None, cfg: dict | None = None):
+    if not run_dir:
+        return
+    run_path = Path(run_dir).resolve()
+    rec_root = Path(expand((cfg or {}).get("record_root") or "~/.optiscout/runs")).resolve()
+    same_root = run_path.parent == rec_root
+    try:
+        from .webui import DEFAULT_PORT, open_window, panel_profile, panel_url, ping
+
+        if same_root and ping(DEFAULT_PORT, expected_root=rec_root):
+            open_window(panel_url(DEFAULT_PORT, run_path.name), panel_profile(cfg))
+            return
+    except Exception:
+        pass
+    launcher = ROOT / "optiscout_ui.pyw"
+    if os.name == "nt" and launcher.is_file():
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        exe = str(pyw) if pyw.is_file() else sys.executable
+        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        cmd = [exe, "-B", "-X", "utf8", str(launcher)]
+        if cfg_path:
+            cmd += ["--config", str(Path(cfg_path).resolve())]
+        cmd += ["--run", str(run_path)]
+        try:
+            subprocess.Popen(
+                cmd,
+                cwd=str(ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+            return
+        except OSError:
+            pass
+    report_file = run_path / "report.md"
+    if os.name == "nt" and report_file.is_file():
+        try:
+            os.startfile(str(report_file))
+        except OSError:
+            pass
+
+
+def _maybe_auto_init(args, *, machine: bool):
+    if args.config or args.offline or args.dry_run:
+        return None
+    if (ROOT / "config.local.json").is_file():
+        return None
+    info = ensure_local_config()
+    if info["created"]:
+        if not machine:
+            print(f"首次运行：已自动探测本机后端并生成配置（{info['summary']}）。", flush=True)
+        return info
+    if not info["existed_before"]:
+        raise RuntimeError(info["missing_hint"] or info["summary"])
+    return info
+
+
+def _args_resume_options(args) -> dict:
+    if args is None:
+        return {}
+    return {
+        "offline": bool(getattr(args, "offline", False)),
+        "dry_run": bool(getattr(args, "dry_run", False)),
+        "config": str(Path(args.config).resolve()) if getattr(args, "config", None) else None,
+        "only": getattr(args, "only", None),
+        "max_candidates": getattr(args, "max_candidates", None),
+    }
 
 
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    argv = list(sys.argv[1:] if argv is None else argv)
-    machine = "--json" in argv
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    machine = "--json" in raw_argv
     pipeline = None
-    command = next((a for a in argv if a in ("run", "scan", "scout", "report", "probe", "doctor",
-                                              "plan", "improve")), None)
+    args = None
+    command = next((a for a in raw_argv if a in COMMANDS), None)
+    target_arg = None
     output = dict(ok=True, command=command, run_dir=None, status="done", data={}, error=None)
     preview = "preview/ 仅用于预演查询和提示词预览，如需生成报告请对原运行目录执行 report"
+    exit_code = 0
     try:
-        args = parser().parse_args(argv)
+        if machine and any(tok in ("-h", "--help") for tok in raw_argv):
+            output["data"] = dict(help=_format_help_for(command))
+            print(json.dumps(output, ensure_ascii=False, allow_nan=False))
+            return 0
+        normalized = normalize_argv(raw_argv)
+        if normalized is None:
+            print_quickstart()
+            return 0
+        args = parser().parse_args(normalized)
         command = output["command"] = args.command
+        target_arg = getattr(args, "target", None)
+        # N8：解析后、自动初始化前统一校验需要目标/运行目录的命令非空
+        if command in ("run", "scan", "scout", "report"):
+            if target_arg is None or not str(target_arg).strip():
+                raise ValueError("运行目录不能为空" if command in ("scout", "report") else "目标目录不能为空")
+        if command == "init":
+            force = bool(getattr(args, "force", False))
+            target_cfg = check_path(Path(args.config).resolve()) if args.config else None
+            info = ensure_local_config(target_cfg, force=force)
+            output["data"] = info
+            # N6：非 --force 首次找不到可用后端，或 --force 强制重生成失败，均返回非零退出码（且保留既有有效配置）
+            if not info["created"] and (force or not info["existed_before"]):
+                output.update(ok=False, status="failed", error=dict(
+                    type="RuntimeError", message=info["summary"], hint=info["missing_hint"]
+                ))
+                exit_code = 1
+            if not machine:
+                if info["created"]:
+                    print(f"已生成配置文件：{redact(info['path'])}")
+                    print(f"推荐分工：{info['summary']}")
+                elif force:
+                    print(info["missing_hint"] or info["summary"], file=sys.stderr)
+                    if info["existed_before"]:
+                        print(f"原配置文件已保留未改动：{redact(info['path'])}", file=sys.stderr)
+                elif info["existed_before"]:
+                    print(f"已存在配置文件：{redact(info['path'])}（如需重新探测覆盖请加 --force）")
+                else:
+                    print(info["missing_hint"], file=sys.stderr)
+            if machine:
+                print(json.dumps(output, ensure_ascii=False, allow_nan=False))
+            return exit_code
+        if command == "web":
+            if machine:
+                raise ValueError("web 命令启动本地常驻面板服务，不支持 --json 单对象输出模式")
+            cfg = config(args.config)
+            from .webui import serve
+
+            mode = "none" if args.no_open else "browser" if args.browser else "window"
+            return serve(cfg, port=args.port, open_mode=mode, initial_run=args.web_run)
+        # N1：在自动初始化与加载配置之前，对所有续跑入口统一恢复原运行的安全选项
+        if command in ("run", "scan", "scout", "report"):
+            apply_saved_resume_options(args, raw_argv)
+        if command in ("run", "scan", "scout"):
+            _maybe_auto_init(args, machine=machine)
         cfg = config(args.config)
         if command == "doctor":
             output["data"] = doctor(cfg)
@@ -98,6 +475,10 @@ def main(argv=None):
                 print("仅检查本机文件、签名、配置和本地端口表，未请求模型或验证登录。")
                 for name, row in output["data"].items():
                     print(f"{name} [{'通过' if row['ok'] else '不可用'}] {row['info']}")
+                gh_exe = find_gh()
+                print(f"gh [{'通过' if gh_exe else '未安装'}] " + ("GitHub 搜索走高限额接口" if gh_exe else "未安装，自动走匿名接口"))
+                if not args.config and not (ROOT / "config.local.json").is_file():
+                    print("提示：尚未生成 config.local.json，运行 `optiscout init` 或直接侦察目录即可自动探测生成。")
         elif command in ("plan", "improve"):
             if command == "improve":
                 validate_improve_roles(cfg)
@@ -110,16 +491,20 @@ def main(argv=None):
         else:
             if command == "probe":
                 args.target = "."
-            pipeline = Pipeline(args, cfg)
-            output["run_dir"] = str(pipeline.folder)
-            if not machine:
+            opts = RunOptions.from_args(args)
+            if not machine and command != "probe":
+                opts.on_event = ProgressPrinter(sys.stdout)
+            pipeline = Pipeline(opts, cfg)
+            output["run_dir"] = None if pipeline._ephemeral else str(pipeline.folder)
+            if not machine and not pipeline._ephemeral:
                 print("运行目录", redact(pipeline.folder), flush=True)
             pipeline.execute()
             output["data"] = pipeline.result()
             if command == "probe":
                 if not machine:
                     hits = pipeline.probe_data["results"]
-                    print(f"查询状态 {pipeline.probe_data['query_status']}，共 {len(hits)} 项。")
+                    note = "（未创建运行目录，如需落盘请传 --run-dir）" if not output["run_dir"] else f"（已记录到 {redact(output['run_dir'])}）"
+                    print(f"查询状态 {pipeline.probe_data['query_status']}，共 {len(hits)} 项 {note}")
                     for hit in hits:
                         print(json.dumps(hit, ensure_ascii=False))
             else:
@@ -129,10 +514,30 @@ def main(argv=None):
                     print("预演完成" if args.dry_run else "完成", output["data"]["report_path"] or "")
                     if "message" in output["data"]:
                         print(preview)
+                    if output["data"].get("report") and command in ("run", "report") and not args.dry_run:
+                        print_summary(output["data"]["report"], output["run_dir"])
+                        if args.open_report:
+                            _open_panel_for_run(output["run_dir"], cfg_path=args.config, cfg=cfg)
     except (Exception, KeyboardInterrupt) as exc:
-        output.update(ok=False, status="failed", data=None, error=error_info(exc))
+        if pipeline is not None:
+            pipeline.close()
+        is_partial = isinstance(exc, (KeyboardInterrupt, BudgetExceeded))
+        status = "partial" if is_partial else "failed"
+        exit_code = 130 if isinstance(exc, KeyboardInterrupt) else 1
+        err = error_info(
+            exc,
+            run_dir=output["run_dir"],
+            target=target_arg,
+            command=command,
+            state=pipeline.state if pipeline is not None else None,
+            fallback_options=_args_resume_options(args),
+        )
+        output.update(ok=False, status=status, data=None, error=err)
         if not machine:
-            print("未完成，" + output["error"]["message"] + "。" + output["error"]["hint"], file=sys.stderr)
+            print("未完成：" + err["message"], file=sys.stderr)
+            print("建议：" + err["hint"], file=sys.stderr)
+            if err.get("resume_cmd"):
+                print("续跑命令：" + err["resume_cmd"], file=sys.stderr)
     if machine:
         print(json.dumps(output, ensure_ascii=False, allow_nan=False))
-    return 0 if output["ok"] else 1
+    return exit_code

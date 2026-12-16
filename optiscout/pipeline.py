@@ -1,7 +1,7 @@
 """阶段边界、断点和调用记录。"""
 import json
 import tempfile
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -87,11 +87,19 @@ class Pipeline:
         if args.timeout is not None:
             number(args.timeout, "timeout")
         existing = args.command in ("scout", "report")
+        if args.command != "probe":
+            if args.target is None or not str(args.target).strip():
+                raise ValueError("运行目录不能为空" if existing else "目标目录不能为空")
         root = check_path(Path(args.target or ".").resolve()) if not existing else None
         if root and not root.is_dir():
             raise ValueError("目标目录不存在")
         path = args.run_dir or (args.target if existing else None)
-        self.folder = Path(path).resolve() if path else new_run(cfg, root)
+        self._ephemeral = None
+        if args.command == "probe" and not path:
+            self._ephemeral = tempfile.TemporaryDirectory(prefix="optiscout-probe-")
+            self.folder = Path(self._ephemeral.name).resolve()
+        else:
+            self.folder = Path(path).resolve() if path else new_run(cfg, root)
         check_path(self.folder)
         if self.folder == root:
             raise ValueError("运行目录不能等于目标目录")
@@ -134,6 +142,30 @@ class Pipeline:
         self.state.setdefault("project_key", None)
         self.state.setdefault("tamper_warning", None)
         self.state.setdefault("kind", "probe" if args.command == "probe" else "run")
+        saved_opts = self.state.get("run_options") if isinstance(self.state.get("run_options"), dict) else {}
+        # 续跑已记录为 offline=True 的运行目录时，即便通过 Python API 直接续跑也绝不静默升级为真实执行
+        if state_path.is_file() and saved_opts.get("offline") is True and not args.offline:
+            args = replace(args, offline=True)
+            self.args = self.options = args
+        if args.command in ("run", "probe") or not saved_opts:
+            self.state["run_options"] = dict(
+                offline=bool(args.offline),
+                dry_run=bool(args.dry_run),
+                config=str(Path(args.config).resolve()) if args.config else None,
+                only=args.only,
+                max_candidates=args.max_candidates,
+            )
+        else:
+            merged_opts = dict(saved_opts)
+            if args.offline:
+                merged_opts["offline"] = True
+            if args.dry_run:
+                merged_opts["dry_run"] = True
+            if args.config:
+                merged_opts["config"] = str(Path(args.config).resolve())
+            if args.command == "scan" and args.max_candidates is not None:
+                merged_opts["max_candidates"] = args.max_candidates
+            self.state["run_options"] = merged_opts
         self.state.update(project_name=redact(root.name), status="running", current_stage=None,
                           finished=None, error=None, progress=dict(stage_index=0, stage_total=3,
                           current=0, total=3, label="准备运行"))
@@ -424,60 +456,74 @@ class Pipeline:
         labels["probe"] = "试查公开参考"
         self.state["progress"]["stage_total"] = len(sequence)
         self.event("run_start", "开始运行", current=0, total=len(sequence))
-        for index, stage in enumerate(sequence, 1):
-            if self.args.command not in ("run", stage):
-                continue
-            self.state["current_stage"] = stage
-            self.state["progress"]["stage_index"] = index
-            old = stages.get(stage, {})
-            fingerprint = self.stage_options(stage)
-            if (self.args.command == "run" and old.get("status") == "done"
-                    and old.get("options") == fingerprint
-                    and all((self.folder / name).is_file() for name in outputs[stage])):
-                if self.args.verbose_md:
-                    names = {"scan": ["profile", "candidates"], "scout": ["queries", "references"]}
-                    titles = {"profile": "项目画像", "candidates": "候选与证据复核",
-                              "queries": "查询净化记录（仅本地）", "references": "参考与竞品"}
-                    for name in names.get(stage, []):
-                        markdown(self.folder / (name + ".md"), titles[name],
-                                 safe_data(read(self.folder / (name + ".json"))))
-                self.log(f"{stage} 复用完成记录")
-                self.event("stage_reuse", "复用已完成阶段", current=1, total=1)
-                continue
-            self.retry_stage = old.get("status") in ("running", "failed", "partial") and old.get("options") == fingerprint
-            for downstream in sequence[index:]:
-                stages.pop(downstream, None)
-            stages[stage] = dict(status="running", options=fingerprint, started=now(), finished=None)
-            self.event("stage_start", "开始" + labels[stage], current=0, total=1)
-            self.log(f"{stage} 开始")
-            try:
-                upstream = self.input_state if self.args.command != "run" else self.state
-                if stage in ("report", "scout") and upstream["stages"].get("scan", {}).get("status") != "done":
-                    raise ValueError("请先完成 scan 画像与候选复核")
-                getattr(self, stage)()
-            except (Exception, KeyboardInterrupt) as exc:
-                status = "partial" if isinstance(exc, (KeyboardInterrupt, BudgetExceeded)) else "failed"
-                message = "用户中断，已保留进度" if status == "partial" else "阶段执行失败"
-                if isinstance(exc, BudgetExceeded):
-                    message = "预算已用完，未查完，已保留进度"
-                    self.event("budget_exceeded", message)
-                if self.state.get("tamper_warning"):
-                    message = "目标目录发生变动，已保留现场，未自动回滚"
-                stages[stage].update(status=status, finished=now())
-                self.state.update(status=status, finished=now(), error=dict(type=type(exc).__name__, message=message))
-                self.store()
-                self.log(f"{stage} 中断")
-                self.event("stage_failed", message)
-                self.event("run_" + status, message)
-                raise
-            stages[stage].update(status="done", finished=now())
-            self.event("stage_done", labels[stage] + "完成", current=1, total=1)
-            self.log(f"{stage} 完成")
-        self.state.update(status="done", finished=now())
-        self.event("run_done", "运行完成", current=len(sequence), total=len(sequence))
-        return self.folder
+        try:
+            for index, stage in enumerate(sequence, 1):
+                if self.args.command not in ("run", stage):
+                    continue
+                self.state["current_stage"] = stage
+                self.state["progress"]["stage_index"] = index
+                old = stages.get(stage, {})
+                fingerprint = self.stage_options(stage)
+                if (self.args.command == "run" and old.get("status") == "done"
+                        and old.get("options") == fingerprint
+                        and all((self.folder / name).is_file() for name in outputs[stage])):
+                    if self.args.verbose_md:
+                        names = {"scan": ["profile", "candidates"], "scout": ["queries", "references"]}
+                        titles = {"profile": "项目画像", "candidates": "候选与证据复核",
+                                  "queries": "查询净化记录（仅本地）", "references": "参考与竞品"}
+                        for name in names.get(stage, []):
+                            markdown(self.folder / (name + ".md"), titles[name],
+                                     safe_data(read(self.folder / (name + ".json"))))
+                    self.log(f"{stage} 复用完成记录")
+                    self.event("stage_reuse", "复用已完成阶段", current=1, total=1)
+                    continue
+                self.retry_stage = old.get("status") in ("running", "failed", "partial") and old.get("options") == fingerprint
+                for downstream in sequence[index:]:
+                    stages.pop(downstream, None)
+                stages[stage] = dict(status="running", options=fingerprint, started=now(), finished=None)
+                self.event("stage_start", "开始" + labels[stage], current=0, total=1)
+                self.log(f"{stage} 开始")
+                try:
+                    upstream = self.input_state if self.args.command != "run" else self.state
+                    if stage in ("report", "scout") and upstream["stages"].get("scan", {}).get("status") != "done":
+                        if stage == "report" and upstream.get("preview_of"):
+                            raise ValueError("preview/ 仅用于预演查询和提示词预览，请对原运行目录执行 report")
+                        raise ValueError("请先完成 scan 画像与候选复核")
+                    getattr(self, stage)()
+                except (Exception, KeyboardInterrupt) as exc:
+                    status = "partial" if isinstance(exc, (KeyboardInterrupt, BudgetExceeded)) else "failed"
+                    message = "用户中断，已保留进度" if status == "partial" else "阶段执行失败"
+                    if isinstance(exc, BudgetExceeded):
+                        message = "预算已用完，未查完，已保留进度"
+                        self.event("budget_exceeded", message)
+                    if self.state.get("tamper_warning"):
+                        message = "目标目录发生变动，已保留现场，未自动回滚"
+                    stages[stage].update(status=status, finished=now())
+                    self.state.update(status=status, finished=now(), error=dict(type=type(exc).__name__, message=message))
+                    self.store()
+                    self.log(f"{stage} 中断")
+                    self.event("stage_failed", message)
+                    self.event("run_" + status, message)
+                    raise
+                stages[stage].update(status="done", finished=now())
+                self.event("stage_done", labels[stage] + "完成", current=1, total=1)
+                self.log(f"{stage} 完成")
+            self.state.update(status="done", finished=now())
+            self.event("run_done", "运行完成", current=len(sequence), total=len(sequence))
+            return self.folder
+        finally:
+            self.close()
+
+    def close(self):
+        if self._ephemeral is not None:
+            self._ephemeral.cleanup()
+            self._ephemeral = None
 
     def result(self):
+        if self._ephemeral is not None or not self.folder.exists():
+            return dict(ok=self.state["status"] == "done", run_dir=None, status=self.state["status"],
+                        stages=self.state["stages"], tamper_warning=self.state.get("tamper_warning"),
+                        report_path=None, report=None, **(self.probe_data or {}))
         ready = self.state["stages"].get("report", {}).get("status") == "done"
         report = optional(self.folder / "report.json") if ready else None
         return dict(ok=self.state["status"] == "done", run_dir=str(self.folder), status=self.state["status"],

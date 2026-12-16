@@ -22,7 +22,7 @@ def text(value):
 def link(ref):
     name = text(ref.get("name", "未命名"))
     url = ref.get("url")
-    if ref.get("status") == "verified" and valid_url(url):
+    if ref.get("status") == "verified" and ref.get("link_safe") is not False and valid_url(url):
         return f"[{name}](<{url}>)"
     return name + "（链接未核实）"
 
@@ -44,7 +44,8 @@ def reference_view(ref, target):
     row = {k: ref.get(k) for k in fields}
     rule = license_note(ref, target)
     upkeep = maintenance(ref)
-    row.update(link_safe=ref.get("status") == "verified" and valid_url(ref.get("url")),
+    explicit_unsafe = ref.get("link_safe") is False
+    row.update(link_safe=(not explicit_unsafe) and ref.get("status") == "verified" and valid_url(ref.get("url")),
                license_risk=ref.get("license_risk") or rule, maintenance_risk=ref.get("maintenance_risk") or upkeep,
                why_relevant=ref.get("why_relevant") or "待确认")
     row["license_level"] = ("danger" if "禁止照抄" in rule else "ok" if
@@ -94,24 +95,44 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
                     adopt.append(dict(r, id=cid, title=row["title"]))
     competitors = {}
     for peer in refs.get("competitors", []):
+        explicit_unsafe = peer.get("link_safe") is False
+        peer_verified = peer.get("status") == "verified" and not explicit_unsafe and valid_url(peer.get("url"))
+        st = "verified" if peer_verified else "unverified"
         competitors[peer["url"]] = dict(peer, description=peer.get("description") or "无简介",
-                                        difference="待确认", status="verified" if valid_url(peer["url"]) else "unverified")
+                                        difference="待确认", status=st,
+                                        link_safe=peer_verified)
     for row in refs.get("comparisons", []):
         url = row.get("url")
         if not isinstance(url, str):
             url = ""
         existing = competitors.get(url, {})
+        explicit_unsafe = existing.get("link_safe") is False or row.get("link_safe") is False
+        peer_ok = bool(existing) and existing.get("status") == "verified"
+        st = "verified" if (peer_ok and row.get("status") == "verified" and not explicit_unsafe and valid_url(url)) else "unverified"
         competitors[url] = {**existing, **row, "description": existing.get("description") or "无简介",
                             "difference": row.get("difference") or "待确认",
-                            "status": "verified" if existing and row.get("status") == "verified" else "unverified"}
+                            "status": st,
+                            "link_safe": st == "verified" and valid_url(url)}
         if competitors[url]["status"] != "verified":
             unverified.append(dict(title="竞品来源待确认", name=row.get("name")))
     for q in queries:
         if q["status"] not in ("已查询", "缓存", "模拟"):
             unverified.append(dict(title="检索未核实", id=q["target"], provider=q["provider"], reason=q["status"]))
     top = [r for r in rows if r["status"] == "verified" and r["verdict"] != "no_action"][:3]
-    summary = (f"共 {len(rows)} 条建议，优先处理“{top[0]['title']}”。" if top else
-               f"共 {len(rows)} 条建议，暂无已核实且值得立即处理的改进。")
+    actionable = sum(1 for r in rows if r["status"] == "verified" and r["verdict"] != "no_action")
+    replace_n = len({r["id"] for r in adopt})
+    proj_name = profile.get("name") or "当前项目"
+    if top:
+        extra = f"（其中 {replace_n} 条可直接改用现成库）" if replace_n else ""
+        summary = (
+            f"共扫描 {proj_name}（{profile.get('files') or 0} 个文件 / {profile.get('lines') or 0} 行），"
+            f"核实 {actionable} 条值得处理的建议{extra}，建议优先处理“{top[0]['title']}”。"
+        )
+    else:
+        summary = (
+            f"共扫描 {proj_name}（{profile.get('files') or 0} 个文件 / {profile.get('lines') or 0} 行），"
+            f"共 {len(rows)} 条记录，暂无已核实且值得立即处理的改进。"
+        )
     fields = ("name", "files", "lines", "license", "languages", "plugins", "entries", "tests",
               "git", "baseline", "project_key")
     view = {key: profile.get(key) for key in fields}
@@ -127,33 +148,42 @@ def report(profile, items, refs, queries, *, run_dir=None):
     return build_report_data(profile, items, refs, queries, run_dir=run_dir)["markdown"]
 
 
+def _code_line(cmd: str) -> str:
+    clean = str(cmd or "").replace("\n", " ").replace("\r", " ").replace("`", "'")
+    return f"`{clean}`"
+
+
 def render(data, dep_count):
     profile = data["profile"]
     git = profile["git"] or {}
-    lines = ["# 优化侦察报告", "", text(data["summary"])]
+    lines = ["# 优化侦察报告", ""]
     if data["simulated"]:
-        lines += ["", "> 演示数据。模型或检索使用了假后端，不能当作真实调研结论。"]
-    lines += ["", "## Top 3 最值得做的事", ""]
-    for c in data["top3"]:
-        lines += [f"### {text(c['id'])} · {text(c['title'])}", "",
-                  f"- 问题 {text(c['problem'])}", f"- 收益 {text(c['expected_gain'])}",
-                  f"- 代价 {text(c['cost'])}", "- 下一步（第二批开放）", "",
-                  "    " + c["next_cmd"].replace("\n", " ").replace("\r", " "), ""]
+        lines += ["> 演示数据。模型或检索使用了假后端，不能当作真实调研结论。", ""]
+    lines += ["## 一句话结论", "", text(data["summary"]), "", "## 最值得做的 3 件事（Top 3）", ""]
+    for idx, c in enumerate(data["top3"], 1):
+        badge = "【别自己写了，用现成库】" if c["verdict"] == "replace_with_library" else f"【{c['verdict_label']}】"
+        gpl = " · 【许可警示：GPL/AGPL 只借思路】" if c.get("has_gpl_warning") else ""
+        lines += [
+            f"### {idx}. {text(c['id'])} · {text(c['title'])} {badge}{gpl}",
+            "",
+            f"- 优先级：影响 {level_name(c['impact'].get('level'))} · 投入 {level_name(c['effort'])} · 风险 {level_name(c['risk'])}",
+            f"- **现在哪里不好**：{text(c['problem'])}",
+            f"- **换了能好多少**：{text(c['expected_gain'])}",
+            f"- **代价是什么**：{text(c['cost'])}",
+        ]
+        if c["refs"]:
+            lines.append("- **参考来源**：" + "、".join(link(r) for r in c["refs"]))
+        lines += [
+            "- **下一步命令**（第二批开放）：" + _code_line(c["next_cmd"]),
+            "",
+        ]
     if not data["top3"]:
-        lines.append("暂无可直接推进的建议。")
-    lines += ["", "## 项目画像", "",
-              f"**{text(profile['name'])}** · {profile['files'] or 0} 个文本文件 · {profile['lines'] or 0} 行 · "
-              f"{dep_count} 项依赖 · 许可 {text(profile.get('license') or '未知')}",
-              "", "语言分布（行） " + "、".join(f"{text(k)} {v['lines']}" for k, v in (profile["languages"] or {}).items()),
-              "", "插件类型 " + text("、".join(profile["plugins"] or []) or "未识别"),
-              "", "入口 " + text("、".join(profile["entries"] or []) or "未识别"),
-              "", "测试命令猜测 " + text("、".join(profile["tests"] or []) or "无"),
-              "", f"Git 基线 {text(git.get('head') or '无')} · 工作区 " +
-              {True: "有未提交改动", False: "干净", None: "未知"}[git.get("dirty")]]
-    for b in profile["baseline"]:
-        lines += ["", f"- {text(b['kind'])} 基线 " + ("通过" if b["ok"] else "超时" if b.get("timed_out") else "失败")
-                  + f"，耗时 {b.get('seconds', '未知')} 秒"]
-    lines += ["", "## 候选总表", "", "按证据、影响、风险和投入排序。", "",
+        lines += ["暂无可直接推进的建议。", ""]
+
+    adopt = [f"- {text(r['id'])} {text(r['title'])} → {link(r)}" for r in data["adopt_libraries"]]
+    lines += ["## 别自己写了，用现成库", "", *(adopt or ["暂无已核实的替代方案。"]), ""]
+
+    lines += ["## 候选总表", "", "按证据、影响、风险和投入排序。", "",
               "| 编号 | 类别 | 建议 | 影响 | 投入 | 风险 | 处理 |", "|---|---|---|---|---|---|---|"]
     details = []
     for c in data["items"]:
@@ -162,8 +192,8 @@ def render(data, dep_count):
                      level_name(c["impact"].get("level")), level_name(c["effort"]), level_name(c["risk"]), decision]) + " |")
         details += ["", f"### {text(c['id'])} · {text(c['title'])}", "",
                     "- 位置 " + text("、".join(map(str, c["locations"])) or "待确认"),
-                    "- 问题 " + text(c["problem"]), "- 收益 " + text(c["expected_gain"]),
-                    "- 代价 " + text(c["cost"]), "- 验证 " + text(c["verify"]),
+                    "- 现在哪里不好 " + text(c["problem"]), "- 换了能好多少 " + text(c["expected_gain"]),
+                    "- 代价是什么 " + text(c["cost"]), "- 验证 " + text(c["verify"]),
                     f"- {decision}。{text(c['reason'])}", "- 证据 " + text(str(c["evidence"] or "无")[:450])]
         for ref in c["refs"]:
             details += ["", f"- {link(ref)} · {text(ref['why_relevant'])}",
@@ -172,13 +202,31 @@ def render(data, dep_count):
                         f"提交 {text(ref['pinned_sha'] or '未固定')}",
                         f"  - 许可证 {text(ref['license'] or '未知')} · {text(ref['license_risk'])}",
                         f"  - 维护 {text(ref['maintenance_risk'])}"]
-    adopt = [f"- {text(r['id'])} {text(r['title'])} → {link(r)}" for r in data["adopt_libraries"]]
-    lines += ["", "## 别自己写了，用现成库", "", *(adopt or ["暂无已核实的替代方案。"]),
-              "", "## 参考卡片", *(details or ["", "暂无卡片。"]), "", "## 同类项目对比", ""]
+
+    lines += ["", "<details>", f"<summary>展开详细参考卡片（共 {len(data['items'])} 项）</summary>", "",
+              "## 参考卡片", *(details or ["", "暂无卡片。"]), "", "</details>"]
+
+    profile_lines = [
+        "## 项目画像", "",
+        f"**{text(profile['name'])}** · {profile['files'] or 0} 个文本文件 · {profile['lines'] or 0} 行 · "
+        f"{dep_count} 项依赖 · 许可 {text(profile.get('license') or '未知')}",
+        "", "语言分布（行） " + ("、".join(f"{text(k)} {v['lines']}" for k, v in (profile["languages"] or {}).items()) or "未知"),
+        "", "插件类型 " + text("、".join(profile["plugins"] or []) or "未识别"),
+        "", "入口 " + text("、".join(profile["entries"] or []) or "未识别"),
+        "", "测试命令猜测 " + text("、".join(profile["tests"] or []) or "无"),
+        "", f"Git 基线 {text(git.get('head') or '无')} · 工作区 " +
+        {True: "有未提交改动", False: "干净", None: "未知"}[git.get("dirty")],
+    ]
+    for b in profile["baseline"]:
+        profile_lines += ["", f"- {text(b['kind'])} 基线 " + ("通过" if b["ok"] else "超时" if b.get("timed_out") else "失败")
+                          + f"，耗时 {b.get('seconds', '未知')} 秒"]
+    comp_lines = ["", "## 同类项目对比", ""]
     for row in data["competitors"]:
-        lines.append(f"- {link(row)} · {text(row['description'])} · {text(row['difference'])}")
+        comp_lines.append(f"- {link(row)} · {text(row['description'])} · {text(row['difference'])}")
     if not data["competitors"]:
-        lines.append("未取得已核实的竞品结果。")
+        comp_lines.append("未取得已核实的竞品结果。")
+    lines += ["", "<details>", "<summary>展开项目画像与同类项目对比</summary>", "", *profile_lines, *comp_lines, "", "</details>"]
+
     for heading, key in (("未核实", "unverified"), ("已驳回", "rejected")):
         lines += ["", "## " + heading, ""]
         for row in data[key]:
