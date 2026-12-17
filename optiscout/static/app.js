@@ -98,10 +98,10 @@
       imp_lines: (n) => `共改 ${n} 行`,
       imp_file_kind: { A: "新增", M: "修改", D: "删除" },
       imp_rounds_title: "各轮取舍",
-      imp_col_round: "轮次", imp_col_metric: "指标", imp_col_decision: "保留/回退", imp_col_reason: "原因",
+      imp_col_round: "轮次", imp_col_attempt: "尝试了什么", imp_col_metric: "指标", imp_col_decision: "保留/回退", imp_col_reason: "原因",
       imp_round_base: "基线",
       imp_round_n: (n) => `第 ${n} 轮`,
-      imp_kept: "保留", imp_reverted: "回退", imp_fork_tag: "切分支重试",
+      imp_kept: "保留", imp_reverted: "回退", imp_pivot_tag: "换思路", imp_pivot_next: "下一轮换思路", imp_fork_tag: "换思路（旧版）",
       imp_early_stop: "提前收手：",
       imp_verify_title: "自动验证",
       imp_verify_pass: "通过", imp_verify_fail: "失败", imp_verify_manual: "无自动验证，需人工验收", imp_verify_pending: "待验证",
@@ -223,10 +223,10 @@
       imp_lines: (n) => `${n} lines changed`,
       imp_file_kind: { A: "Added", M: "Modified", D: "Deleted" },
       imp_rounds_title: "Experiment Rounds",
-      imp_col_round: "Round", imp_col_metric: "Metric", imp_col_decision: "Decision", imp_col_reason: "Reason",
+      imp_col_round: "Round", imp_col_attempt: "What Was Tried", imp_col_metric: "Metric", imp_col_decision: "Decision", imp_col_reason: "Reason",
       imp_round_base: "Baseline",
       imp_round_n: (n) => `#${n}`,
-      imp_kept: "Kept", imp_reverted: "Reverted", imp_fork_tag: "Forked",
+      imp_kept: "Kept", imp_reverted: "Reverted", imp_pivot_tag: "Pivot", imp_pivot_next: "Pivot next round", imp_fork_tag: "Pivot (legacy)",
       imp_early_stop: "Early stop: ",
       imp_verify_title: "Verification",
       imp_verify_pass: "Passed", imp_verify_fail: "Failed", imp_verify_manual: "Manual acceptance only", imp_verify_pending: "Pending",
@@ -1134,32 +1134,40 @@
     }
 
     // 各轮取舍表（有指标时）
-    const rounds = Array.isArray(imp.rounds) ? imp.rounds : [];
-    const hasMetricRounds = !!(p.metric && p.metric.command) || rounds.some((r) => r && (r.metric != null || r.round === 0));
+    const rounds = Array.isArray(imp.rounds) ? imp.rounds.filter((r) => r && typeof r === "object") : [];
+    const hasMetricRounds = !!(p.metric && p.metric.command) || rounds.some((r) => r.metric != null || r.round === 0 || r.pivot || r.fork);
     let roundsHtml = "";
     if (hasMetricRounds && rounds.length) {
       const bodyRows = rounds.map((r) => {
         const isBase = r.round === 0;
         const rLbl = isBase ? T("imp_round_base") : T("imp_round_n", r.round);
+        const attemptVal = (typeof r.attempt === "string" && r.attempt.trim()) ? r.attempt : "—";
         const metricVal = r.metric != null ? String(r.metric) : "—";
         const decChip = isBase
           ? `<span class="chip">${esc(T("imp_round_base"))}</span>`
           : r.kept
             ? `<span class="chip ok">${esc(T("imp_kept"))}</span>`
             : `<span class="chip warn">${esc(T("imp_reverted"))}</span>`;
-        const forkTag = r.fork ? ` <span class="chip indigo">${esc(T("imp_fork_tag"))}</span>` : "";
+        // 触发轮只提示“下一轮换思路”，真正换了思路的那一轮在“尝试了什么”前标 chip。
+        const pivotTag = r.pivot
+          ? ` <span class="muted" title="${esc(typeof r.pivot === "string" ? r.pivot : T("imp_pivot_next"))}">→ ${esc(T("imp_pivot_next"))}</span>`
+          : r.fork
+            ? ` <span class="chip indigo" title="${esc(typeof r.fork === "string" ? r.fork : T("imp_fork_tag"))}">${esc(T("imp_fork_tag"))}</span>`
+            : "";
+        const appliedTag = r.pivot_applied === true ? `<span class="chip indigo">${esc(T("imp_pivot_tag"))}</span> ` : "";
         return `<tr>
-          <td class="mono">${esc(rLbl)}</td>
-          <td class="mono">${esc(metricVal)}</td>
-          <td>${decChip}</td>
-          <td>${esc(r.reason || "—")}${forkTag}</td>
+          <td class="mono col-round">${esc(rLbl)}</td>
+          <td class="col-attempt">${appliedTag}${esc(attemptVal)}</td>
+          <td class="mono col-metric">${esc(metricVal)}</td>
+          <td class="col-decision">${decChip}</td>
+          <td class="col-reason">${esc(r.reason || "—")}${pivotTag}</td>
         </tr>`;
       }).join("");
-      const earlyStop = imp.early_stop_reason || (rounds.find((r) => r && r.early_stop) || {}).early_stop || "";
+      const earlyStop = imp.early_stop_reason || (rounds.find((r) => r.early_stop) || {}).early_stop || "";
       roundsHtml = `<div class="imp-sub">
         <div class="imp-lbl">${esc(T("imp_rounds_title"))}</div>
         <div class="table-wrap"><table class="rounds-table">
-          <thead><tr><th>${esc(T("imp_col_round"))}</th><th>${esc(T("imp_col_metric"))}</th><th>${esc(T("imp_col_decision"))}</th><th>${esc(T("imp_col_reason"))}</th></tr></thead>
+          <thead><tr><th>${esc(T("imp_col_round"))}</th><th>${esc(T("imp_col_attempt"))}</th><th>${esc(T("imp_col_metric"))}</th><th>${esc(T("imp_col_decision"))}</th><th>${esc(T("imp_col_reason"))}</th></tr></thead>
           <tbody>${bodyRows}</tbody>
         </table></div>
         ${earlyStop ? `<p class="early-stop-note">${esc(T("imp_early_stop"))}${esc(earlyStop)}</p>` : ""}

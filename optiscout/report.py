@@ -18,7 +18,8 @@ CATEGORIES = dict(performance="性能", correctness="正确性", reinvented_whee
 
 
 def text(value):
-    s = redact("待确认" if value is None else str(value)).replace("\r", " ").replace("\n", " ")
+    s = redact("待确认" if value is None else str(value)).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    s = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", s)
     s = re.sub(r"([\\|\[\]*_~#\x60<])", r"\\\1", s)
     return re.sub(r"^(\s*)>", r"\1\\>", s)
 
@@ -178,6 +179,14 @@ def attach_improvements(data, folder):
         cleaned = bool(row.get("worktree_cleaned")) or row.get("status") == "discarded"
         md += "\n### " + text(row["plan_id"]) + "\n\n"
         md += "- 结论　" + text(row.get("summary")) + "\n"
+        rounds = row.get("rounds") if isinstance(row.get("rounds"), list) else []
+        attempts = [r for r in rounds if isinstance(r, dict) and r.get("attempt")]
+        if attempts:
+            md += "- 各轮尝试\n"
+            for item in attempts:
+                dec = "保留" if item.get("kept") else "未保留"
+                tag = "（换思路）" if item.get("pivot") else "（换思路（旧版））" if item.get("fork") else ""
+                md += f"  - 第 {text(item.get('round'))} 轮　{dec}{tag}　{text(item.get('attempt'))}\n"
         if not cleaned and row.get("worktree"):
             md += "- 工作树　" + _code_line(row.get("worktree")) + "\n"
         md += "- 验证　" + text(row.get("verification")) + "\n"

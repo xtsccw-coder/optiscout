@@ -232,8 +232,8 @@ def unpack(name, out, stderr=""):
                 continue
             sid = event.get("thread_id", sid)
             item = event.get("item") if isinstance(event.get("item"), dict) else {}
-            if item.get("type") == "agent_message":
-                text = item.get("text", "")
+            if item.get("type") == "agent_message" and isinstance(item.get("text"), str) and item["text"].strip():
+                text = item["text"]
             if event.get("type") in ("turn.failed", "error", "stream_error"):
                 error = str(event.get("message") or event.get("error") or "调用失败")
             usage = event.get("usage", usage)
@@ -249,7 +249,10 @@ def unpack(name, out, stderr=""):
             return "", None, {}, f"未返回 JSON 输出: {(stderr or out)[:200]}"
     bad = obj.get("is_error") or obj.get("status") in ("failed", "error", "cancelled") or str(
         obj.get("subtype", "")).startswith("error")
-    return (obj.get("response" if name == "antigravity" else "result", ""),
+    raw_text = obj.get("response" if name == "antigravity" else "result", "")
+    body = raw_text if isinstance(raw_text, str) else (
+        "" if raw_text is None else json.dumps(raw_text, ensure_ascii=False))
+    return (body,
             obj.get("session_id") or obj.get("conversation_id"), obj.get("usage", {}),
             str(obj.get("error") or ("调用失败" if bad else "")))
 
@@ -452,8 +455,13 @@ class Backend:
                     raise TimeoutError("超时")
                 result.text, result.session_id, result.usage, detail = unpack(self.name, stdout, stderr)
                 if (code or detail or not result.text) and self.name.startswith("codex"):
-                    detail += " ".join(self.session_error(result.session_id))
-            if code or detail or not result.text:
+                    extra_err = " ".join(part for part in self.session_error(result.session_id) if part)
+                    if extra_err:
+                        detail = (detail + " " + extra_err).strip()
+            allow_empty = (role == "executor" and mode == "write" and not expect_json
+                           and not _QUOTA.search(" ".join([stdout, stderr]))
+                           and (self.name != "codex_script" or "----- Codex 汇报 -----" in stdout))
+            if code or detail or (not result.text and not allow_empty):
                 raise RuntimeError(detail or stderr or stdout or "未收到回复")
             if expect_json:
                 result.data = parse_json(result.text)

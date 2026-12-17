@@ -97,7 +97,11 @@ def config(path=None):
     cfg = read(ROOT / "config.default.json")
     local = check_path(Path(path).resolve()) if path else ROOT / "config.local.json"
     if path or local.is_file():
-        merge(cfg, read(local))
+        patch = read(local)
+        merge(cfg, patch)
+        patch_imp = patch.get("improve")
+        if isinstance(patch_imp, dict) and "fork_after" in patch_imp and "pivot_after" not in patch_imp:
+            cfg["improve"]["pivot_after"] = patch_imp["fork_after"]
     validate_config(cfg)
     return cfg
 

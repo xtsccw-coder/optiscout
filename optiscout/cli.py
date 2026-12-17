@@ -271,9 +271,15 @@ class ProgressPrinter:
         line = None
         if stage == "improve":
             if event in ("improve_start", "baseline_done", "check_done", "round_committed", "round_done",
-                         "early_stop", "commit_squashed", "verification_done", "rework", "model_start"):
+                         "pivot", "early_stop", "commit_squashed", "verification_done", "rework", "model_start"):
                 phase = ROLE_LABELS.get(data.get("role"), "改进")
                 line = f"[{phase}·第 {row['current']} 轮] {msg}"
+                attempt = data.get("attempt")
+                if isinstance(attempt, str) and attempt.strip():
+                    brief = " ".join(attempt.split())
+                    if len(brief) > 60:
+                        brief = brief[:59].rstrip() + "…"
+                    line += f"｜尝试：{brief}"
         elif event == "stage_start":
             line = f"{prefix} {msg}…"
         elif event == "stage_reuse":

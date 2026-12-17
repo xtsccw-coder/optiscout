@@ -71,14 +71,255 @@ def approved(folder, pid, root):
 
 def settings(cfg):
     opts = cfg["improve"]
-    for key in ("max_files", "max_lines", "max_rounds", "fork_after", "stop_after", "max_rework"):
+    if "pivot_after" in opts:
+        pivot_after = number(opts["pivot_after"], "pivot_after", integer=True)
+    elif "fork_after" in opts:
+        pivot_after = number(opts["fork_after"], "fork_after", integer=True)
+    else:
+        raise ValueError("缺少 improve.pivot_after 配置")
+    for key in ("max_files", "max_lines", "max_rounds", "stop_after", "max_rework"):
         number(opts[key], key, integer=True, zero=key == "max_rework")
     for key in ("command_timeout", "max_seconds"):
         number(opts[key], key)
     if (type(opts["allow_binary"]) is not bool or not isinstance(opts["protected_paths"], list)
             or not all(isinstance(p, str) and p for p in opts["protected_paths"])):
         raise ValueError("请检查 improve.allow_binary 和 protected_paths 类型")
-    return opts
+    return dict(opts, pivot_after=pivot_after)
+
+
+ATTEMPT_MAX_CHARS = 200
+HISTORY_MAX_ITEMS = 12
+HISTORY_MAX_CHARS = 4000
+TRIED_MAX_ITEMS = 12
+TRIED_MAX_CHARS = 3000
+
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CTRL_NON_NL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_CTRL_ALL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_SCRIPT_HEADER_RE = re.compile(
+    r"^(?:会话\s*ID|线路|沙箱|记录|session[_\s-]*id|route|sandbox|log)\s*[:：]", re.I
+)
+_ATTEMPT_LINE_RE = re.compile(
+    r"^(?:(?:[-*+]|\d+[.)])\s+)?(\*{1,2})?本轮尝试(\*{1,2})?\s*[:：]\s*(.*)$"
+)
+_LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+_SECTION_PREFIX_RE = re.compile(
+    r"^(\*{1,2})?(?:做了什么|改动说明|修改说明|本轮改动|摘要|总结|summary)(\*{1,2})?\s*[:：]\s*(.*)$",
+    re.I,
+)
+_BARE_LABEL_RE = re.compile(
+    r"^(?:做了什么|改动说明|修改说明|本轮改动|摘要|总结|summary)\s*[:：]?$", re.I
+)
+
+
+def _clean_single_line(value, limit=ATTEMPT_MAX_CHARS):
+    s = "" if value is None else str(value)
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = _ANSI_RE.sub("", s)
+    s = _CTRL_NON_NL_RE.sub("", s)
+    s = redact(s)
+    s = " ".join(s.replace("\t", " ").split())
+    s = _CTRL_ALL_RE.sub("", s)
+    s = redact(s)
+    if limit and len(s) > limit:
+        s = s[: limit - 1].rstrip() + "…"
+    return s
+
+
+def _unwrap_reply_body(raw):
+    s = "" if raw is None else str(raw)
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = _ANSI_RE.sub("", s)
+    s = _CTRL_NON_NL_RE.sub("", s)
+    stripped = s.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            picked = ""
+            for key in ("attempt", "summary", "text", "message", "response", "result"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    picked = val
+                    break
+            if picked:
+                s = picked
+            elif not obj or all(v in (None, "", [], {}) for v in obj.values()):
+                s = ""
+    if "----- Codex 汇报 -----" in s:
+        s = s.partition("----- Codex 汇报 -----")[2]
+    if s.strip().startswith("(没有拿到最终消息"):
+        return ""
+    lines = s.splitlines()
+    start = 0
+    while start < len(lines):
+        line = lines[start].strip()
+        if not line or _SCRIPT_HEADER_RE.match(line):
+            start += 1
+            continue
+        break
+    return "\n".join(lines[start:])
+
+
+def _first_point(lines):
+    idx = 0
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx >= len(lines):
+        return ""
+    first = lines[idx].strip()
+    if re.match(r"^#{1,6}\s+\S", first):
+        nxt = idx + 1
+        while nxt < len(lines) and not lines[nxt].strip():
+            nxt += 1
+        if nxt < len(lines):
+            idx = nxt
+            first = lines[idx].strip()
+        else:
+            return re.sub(r"^#{1,6}\s+", "", first).strip()
+    is_list = bool(_LIST_ITEM_RE.match(first))
+    content = _LIST_ITEM_RE.sub("", first, count=1).strip() if is_list else first
+    sec = _SECTION_PREFIX_RE.match(content)
+    if sec:
+        lead_star, mid_star, rest = sec.group(1), sec.group(2), sec.group(3).strip()
+        if lead_star and not mid_star and rest.startswith(lead_star):
+            rest = rest[len(lead_star):].strip()
+        content = rest
+    elif _BARE_LABEL_RE.match(content.strip("*`_ ")):
+        content = ""
+    parts = [content] if content else []
+    j = idx + 1
+    if not parts:
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+    while j < len(lines):
+        cur = lines[j].strip()
+        if not cur:
+            if parts:
+                break
+            j += 1
+            continue
+        if parts and (_LIST_ITEM_RE.match(cur) or re.match(r"^#{1,6}\s+", cur)):
+            break
+        if not parts and _LIST_ITEM_RE.match(cur):
+            cur = _LIST_ITEM_RE.sub("", cur, count=1).strip()
+        if parts and cur == parts[-1] and cur.startswith("[疑似密钥:"):
+            j += 1
+            continue
+        parts.append(cur)
+        j += 1
+    if parts:
+        return " ".join(parts)
+    return first.strip("* ")
+
+
+def _diff_attempt_fallback(scope_info=None, changed=None):
+    files = []
+    lines = None
+    if isinstance(scope_info, dict):
+        raw_files = scope_info.get("files")
+        if isinstance(raw_files, dict):
+            files = sorted(str(k) for k in raw_files)
+        elif isinstance(raw_files, list):
+            files = sorted(str(k) for k in raw_files)
+        if type(scope_info.get("lines")) is int:
+            lines = scope_info["lines"]
+    if not files and changed:
+        cleaned = [str(p).rstrip("/") for p in changed if str(p).strip()]
+        non_dir = [str(p) for p in changed if str(p).strip() and not str(p).endswith("/")]
+        files = sorted(dict.fromkeys(non_dir or cleaned))
+    if not files:
+        return "未产生可验证的文件改动"
+    shown = "、".join(files[:3])
+    if len(files) > 3:
+        shown += f" 等 {len(files)} 个文件"
+    if lines is not None:
+        return f"改了 {shown}，共 {lines} 行"
+    return f"改了 {shown}"
+
+
+def extract_attempt(reply_text, *, scope_info=None, changed=None):
+    body = _unwrap_reply_body(reply_text)
+    if body.strip():
+        raw_lines = body.splitlines()
+        for idx, line in enumerate(raw_lines):
+            m = _ATTEMPT_LINE_RE.match(line.strip())
+            if not m:
+                continue
+            lead_star, mid_star, cand = m.group(1), m.group(2), m.group(3).strip()
+            if lead_star and not mid_star and cand.startswith(lead_star):
+                cand = cand[len(lead_star):].strip()
+            if not cand:
+                for nxt in raw_lines[idx + 1:]:
+                    if nxt.strip():
+                        cand = nxt.strip()
+                        break
+            cleaned = _clean_single_line(cand, limit=ATTEMPT_MAX_CHARS)
+            if cleaned:
+                return cleaned
+        safe_lines = redact(body).splitlines()
+        picked = _first_point(safe_lines)
+        cleaned = _clean_single_line(picked, limit=ATTEMPT_MAX_CHARS)
+        if cleaned:
+            return cleaned
+    return _clean_single_line(_diff_attempt_fallback(scope_info, changed), limit=ATTEMPT_MAX_CHARS)
+
+
+def slim_history(rounds):
+    if not isinstance(rounds, list) or not rounds:
+        return []
+    projected = []
+    for r in rounds:
+        if not isinstance(r, dict):
+            continue
+        projected.append({
+            "round": r.get("round"),
+            "attempt": _clean_single_line(r.get("attempt", ""), limit=ATTEMPT_MAX_CHARS),
+            "metric": r.get("metric"),
+            "kept": bool(r.get("kept")),
+            "reason": _clean_single_line(r.get("reason", ""), limit=200),
+        })
+    if not projected:
+        return []
+    base = [projected[0]] if projected[0].get("round") == 0 else []
+    tail_src = projected[1:] if base else projected
+    selected = []
+    used = len(json.dumps(base, ensure_ascii=False)) if base else 2
+    for item in reversed(tail_src):
+        if len(base) + len(selected) >= HISTORY_MAX_ITEMS:
+            break
+        cost = len(json.dumps(item, ensure_ascii=False)) + 2
+        if selected and used + cost > HISTORY_MAX_CHARS:
+            break
+        selected.append(item)
+        used += cost
+    selected.reverse()
+    return base + selected
+
+
+def failed_attempts(rounds):
+    if not isinstance(rounds, list):
+        return []
+    items = []
+    for r in rounds:
+        if isinstance(r, dict) and not r.get("kept") and r.get("attempt"):
+            cleaned = _clean_single_line(r.get("attempt", ""), limit=ATTEMPT_MAX_CHARS)
+            if cleaned:
+                items.append(cleaned)
+    selected = []
+    used = 2
+    for item in reversed(items):
+        if len(selected) >= TRIED_MAX_ITEMS:
+            break
+        cost = len(json.dumps(item, ensure_ascii=False)) + 2
+        if selected and used + cost > TRIED_MAX_CHARS:
+            break
+        selected.append(item)
+        used += cost
+    selected.reverse()
+    return selected
 
 
 def review_data(data):
@@ -166,6 +407,7 @@ class Improvement:
                       git_dir=str(Path(git(self.wt, "rev-parse", "--absolute-git-dir")).resolve()), best_commit=base,
                       phase="baseline" if self.metric else "execute", status="running",
                       max_rounds=self.opts["max_rounds"] if self.metric else 1, reworks=0, stalled=0,
+                      pivoted=False, pivot_pending=False,
                       rounds=[], checks=[], reviews=[], calls=[], warnings=warnings, verification="待验证",
                       review=None, feedback=[], manual_acceptance=self.doc["manual_acceptance"])
         try:
@@ -318,16 +560,32 @@ class Improvement:
     def execute(self):
         s = self.s
         experiment = bool(self.metric and not s["reworks"])
-        _, changed = self.model("executor", allowed_scope=self.doc["allowed_scope"],
-                                prohibitions=self.doc["prohibitions"],
-                                protected_paths=[*PROTECTED, *self.opts["protected_paths"]],
-                                experiment=experiment, feedback=s["feedback"], history=s["rounds"],
-                                branch=s["branch"], best=s.get("best_value"))
+        extra = dict(allowed_scope=self.doc["allowed_scope"],
+                     prohibitions=self.doc["prohibitions"],
+                     protected_paths=[*PROTECTED, *self.opts["protected_paths"]],
+                     experiment=experiment, feedback=s["feedback"],
+                     history=slim_history(s["rounds"]),
+                     tried_and_failed=failed_attempts(s["rounds"]),
+                     branch=s["branch"], best=s.get("best_value"))
+        if experiment and s.get("pivot_pending"):
+            stalled_n = s.get("pivot_stalled") or self.opts["pivot_after"]
+            extra["pivot"] = True
+            extra["pivot_instruction"] = (
+                f"已经连续 {stalled_n} 轮没有突破，下面列出的思路都试过并失败了，请明确避开它们，换一种实现策略"
+            )
+        reply, changed = self.model("executor", **extra)
+        pivot_applied = bool(extra.get("pivot"))
+        s["pivot_pending"] = False
+        s.pop("pivot_stalled", None)
         check_location(self.root, self.wt, s)
         base = s["final_commit"]
         row = dict(round=len(s["rounds"]) + (0 if self.metric else 1), parent=base, branch=s["branch"], metric=None,
                    experiment=experiment, kept=False)
+        if pivot_applied:
+            # 换思路标在真正执行新策略的这一轮；触发轮另有 row["pivot"] 说明。
+            row["pivot_applied"] = True
         staged = False
+        no_change = False
         try:
             for name in sorted(changed):
                 validate_path(self.wt, self.doc, self.opts, name.rstrip("/"), directory=name.endswith("/"))
@@ -337,9 +595,11 @@ class Improvement:
             if any(n not in checked["files"] for n in changed if not n.endswith("/")):
                 raise Violation("存在未纳入 Git 差异的改动，请检查忽略规则或文件过滤器")
             if not checked["files"]:
+                no_change = True
                 raise Violation("执行者没有产生可验证的改动")
         except Violation as exc:
-            row.update(reason=redact(exc), rejected_paths=sorted(map(redact, changed)))
+            row.update(attempt=extract_attempt(reply.text, scope_info=None, changed=changed),
+                       reason=redact(exc), rejected_paths=sorted(map(redact, changed)))
             if staged:
                 row["rejected_tree"] = git(self.wt, "write-tree")
             s["rounds"].append(row)
@@ -361,7 +621,13 @@ class Improvement:
                 path = fs_path(self.wt) / name
                 if name.endswith("/") and path.is_dir() and not any(path.iterdir()):
                     path.rmdir()
+            if no_change and reply.text.strip() and row.get("attempt"):
+                # 执行者主动不改时，把它的理由带进结论，懒人才知道该不该重新定方案。
+                said = row["attempt"].rstrip("。.!！?？；; ")
+                raise Violation(f"执行者没有产生可验证的改动。执行者的说明：{said}"
+                                "。如果目标或门槛不合理，请重新定方案") from exc
             raise
+        row["attempt"] = extract_attempt(reply.text, scope_info=checked, changed=changed)
         title = "rework: " if s["reworks"] else "experiment: " if self.metric else "improve: "
         tip = commit(self.wt, title + self.doc["id"] + f" #{row['round']}")
         s.update(final_commit=tip, tree_digest=digest(strict_snapshot(self.wt)))
@@ -415,24 +681,36 @@ class Improvement:
         has_improvement = s["best_commit"] != s["baseline_head"]
         more = row["round"] < s["max_rounds"] and not s["reworks"]
         early_stop = ""
-        if more and has_improvement and s["stalled"] >= self.opts["stop_after"]:
-            more = False
-            early_stop = f"连续 {s['stalled']} 轮没有进一步改善，已提前结束实验"
-            row["early_stop"] = early_stop
-            s["early_stop_reason"] = early_stop
-        elif more and not has_improvement and s["stalled"] >= self.opts["fork_after"]:
-            old = s["branch"]
-            branch = re.sub(r"-fork\d+$", "", old) + f"-fork{row['round']}"
-            git(self.wt, "switch", "--no-track", "-c", branch, s["best_commit"])
-            git(self.root, "update-ref", "-d", "refs/heads/" + old, s["best_commit"])
-            s.update(branch=branch, stalled=0)
-            row["fork"] = branch
+        pivot_note = ""
+        give_up = ""
+        pivoted = bool(s.get("pivoted")) or any(r.get("pivot") or r.get("fork") for r in s["rounds"])
+        if has_improvement:
+            if more and s["stalled"] >= self.opts["stop_after"]:
+                more = False
+                early_stop = f"连续 {s['stalled']} 轮没有进一步改善，已提前结束实验"
+                row["early_stop"] = early_stop
+                s["early_stop_reason"] = early_stop
+        elif not s["reworks"] and s["stalled"] >= self.opts["pivot_after"]:
+            if pivoted:
+                more = False
+                give_up = f"换了思路后仍连续 {s['stalled']} 轮没有突破，已停止实验"
+                row["early_stop"] = give_up
+                s["early_stop_reason"] = give_up
+                s["give_up_reason"] = give_up
+            elif more:
+                stalled_n = s["stalled"]
+                pivot_note = f"连续 {stalled_n} 轮没有突破，已提示换思路"
+                row["pivot"] = pivot_note
+                s.update(pivoted=True, pivot_pending=True, pivot_stalled=stalled_n, stalled=0)
         s.update(phase="execute" if more else "verify", tree_digest=digest(strict_snapshot(self.wt)))
-        fork_note = f"，已切换分支 {row['fork']}" if row.get("fork") else ""
         self.checkpoint((f"指标 {value}，" if value is not None else "") +
-                        reason + ("，保留改动" if keep else "，已回退") + fork_note, "round_done")
+                        reason + ("，保留改动" if keep else "，已回退"), "round_done")
+        if pivot_note:
+            self.checkpoint(pivot_note, "pivot")
         if early_stop:
             self.checkpoint(early_stop, "early_stop")
+        if give_up:
+            self.checkpoint(give_up, "early_stop")
         if s["reworks"] and not keep:
             self.rework([reason, *s["feedback"]])
 
@@ -494,6 +772,8 @@ class Improvement:
         if not all(row["ok"] for row in rows):
             s["verification"] = "失败"
         if not s.get("scope", {}).get("files") or (self.metric and s["best_commit"] == s["baseline_head"]):
+            if s.get("give_up_reason"):
+                raise ValueError(f"{s['give_up_reason']}；没有可保留的改进，最终验证已执行，不提供采纳")
             raise ValueError("没有可保留的改进，最终验证已执行，不提供采纳")
         if not all(row["ok"] for row in rows):
             self.rework([row for row in rows if not row["ok"]])

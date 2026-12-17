@@ -40,10 +40,20 @@ def markdown(s):
     for row in s["rounds"]:
         decision = "保留" if row["kept"] else "未保留"
         lines.append(f"- 第 {row['round']} 轮　{decision}　{text(row['reason'])}")
-        for key, label in (("metric", "指标"), ("commit", "提交"), ("fork", "分叉"),
+        for key, label in (("attempt", "尝试"), ("metric", "指标"), ("commit", "提交"),
+                           ("pivot_applied", "换思路"), ("pivot", "触发换思路"), ("fork", "换思路（旧版）"),
                            ("early_stop", "提前结束"), ("rejected_tree", "被拒绝的树")):
-            if row.get(key) is not None:
-                lines.append(f"  - {label}　{text(row[key])}")
+            val = row.get(key)
+            if val is not None and val != "":
+                if key == "pivot_applied":
+                    if val is not True:
+                        continue
+                    val = "本轮按提示换了新思路"
+                elif key == "pivot" and val is True:
+                    val = "已提示下一轮换思路"
+                elif key == "fork" and val is True:
+                    val = "已切换分支"
+                lines.append(f"  - {label}　{text(val)}")
     if s.get("early_stop_reason") and not any(row.get("early_stop") for row in s["rounds"]):
         lines.append(f"- 提前结束　{text(s['early_stop_reason'])}")
     lines += ["", "## 验证和测量", ""]
@@ -88,10 +98,17 @@ def publish(folder, s, event, on_event=None):
         current = s["calls"][-1]["round"]
     elif s.get("pending"):
         current = s["pending"]["round"]
+    data = dict(plan_id=pid, phase=s["phase"], status=s["status"],
+                role=s["calls"][-1]["role"] if event == "model_start" else None)
+    attempt = None
+    if event == "round_done" and s["rounds"]:
+        attempt = s["rounds"][-1].get("attempt")
+    elif event == "round_committed" and not s.get("pending") and s["rounds"]:
+        attempt = s["rounds"][-1].get("attempt")
+    if isinstance(attempt, str) and attempt.strip():
+        data["attempt"] = attempt if len(attempt) <= 60 else attempt[:59].rstrip() + "…"
     row = safe_data(dict(ts=now(), seq=seq, event=event, stage="improve", message=s["summary"],
-                         current=current, total=s["max_rounds"],
-                         data=dict(plan_id=pid, phase=s["phase"], status=s["status"],
-                                   role=s["calls"][-1]["role"] if event == "model_start" else None)))
+                         current=current, total=s["max_rounds"], data=data))
     with events.open("a+b") as stream:
         if stream.tell():
             stream.seek(-1, 2)

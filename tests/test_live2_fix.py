@@ -70,22 +70,24 @@ class Live2FixTests(ImproveCase):
         self.assertIn(expected_msg, ev_md)
 
     def test_u1_fork_only_when_no_improvement_yet(self):
-        self.cfg["improve"].update(max_rounds=5, fork_after=2, stop_after=2)
+        self.cfg["improve"].update(max_rounds=5, pivot_after=2, stop_after=2)
         self.create(
             files=["score"],
             allowed_scope=["score"],
             metric=self._metric_spec(direction="max", min_delta=2.0),
             verify_commands=[],
         )
-        # 第 1、2 轮无成果 -> 第 2 轮触发分叉 (-fork2)；第 3 轮成功保留(20)；第 4、5 轮失败但已有成果不再分叉
+        # 第 1、2 轮无成果 -> 第 2 轮触发换思路（不改分支名）；第 3 轮成功保留(20)；第 4、5 轮失败但已有成果不再换思路
         self.edits = [{"score": v} for v in ("10.5", "11", "20", "20.5", "20.8")]
         stdout, _ = self.terminal("improve", self.folder, self.pid)
         s = read(self.wt.parent / "evidence.json")
         self.assertEqual(s["status"], "done", s["summary"])
-        self.assertTrue(s["rounds"][2]["fork"].endswith("-fork2"))
-        self.assertEqual(s["branch"], s["rounds"][2]["fork"])
-        self.assertNotIn("fork", s["rounds"][4])
-        self.assertNotIn("fork", s["rounds"][5])
+        self.assertIn("已提示换思路", s["rounds"][2].get("pivot", ""))
+        self.assertNotIn("-fork", s["branch"])
+        self.assertTrue(all("fork" not in r for r in s["rounds"]))
+        self.assertNotIn("pivot", s["rounds"][4])
+        self.assertNotIn("pivot", s["rounds"][5])
+        self.assertIn("已提示换思路", stdout)
         self.assertIn(s["branch"], stdout)
         self.assertEqual(git(self.wt, "symbolic-ref", "--short", "HEAD"), s["branch"])
 

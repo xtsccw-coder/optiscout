@@ -13,7 +13,7 @@
     "protected_paths": [],
     "max_rework": 2,
     "max_rounds": 8,
-    "fork_after": 3,
+    "pivot_after": 3,
     "stop_after": 3,
     "command_timeout": 120,
     "max_seconds": 3600,
