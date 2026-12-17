@@ -145,6 +145,7 @@ def improvement_commands(folder, doc):
         raise ValueError("计划编号无效")
     args = f"{_quote_arg(folder)} {pid}"
     status = doc.get("status")
+    cleaned = bool(doc.get("worktree_cleaned")) or status == "discarded"
     resume = ""
     if status == "partial" and not doc.get("tamper_warning"):
         resume = "optiscout improve " + args
@@ -164,9 +165,12 @@ def improvement_commands(folder, doc):
                 resume += f" --max-calls {max(16, 2 * calls) if type(calls) is int else 16}"
                 if type(chars) is int and type(needed) is int and needed > chars:
                     resume += f" --max-input-chars {max(needed, chars * 2, 480000)}"
+    discard_cmd = "optiscout discard " + args if not cleaned else ""
+    discard_label = ("清理工作树（不影响已合并代码）" if status == "adopted" else "放弃并清理") if discard_cmd else ""
     return dict(resume_cmd=resume,
                 adopt_cmd="optiscout adopt " + args if status == "done" and not doc.get("tamper_warning") else "",
-                discard_cmd="optiscout discard " + args if status != "discarded" else "",
+                discard_cmd=discard_cmd,
+                discard_label=discard_label,
                 evidence_path=str(Path(folder) / "improve" / pid / "evidence.md"))
 
 
@@ -175,6 +179,10 @@ def improvements(folder):
     for p in improvement_paths(Path(folder)):
         doc = optional(p)
         if doc and doc.get("plan_id") == p.parent.name:
+            cleaned = bool(doc.get("worktree_cleaned")) or doc.get("status") == "discarded"
+            doc["worktree_cleaned"] = cleaned
+            if cleaned:
+                doc["worktree"] = ""
             doc.update(improvement_commands(folder, doc))
             rows.append(doc)
     return rows

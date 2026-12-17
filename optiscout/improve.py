@@ -71,7 +71,7 @@ def approved(folder, pid, root):
 
 def settings(cfg):
     opts = cfg["improve"]
-    for key in ("max_files", "max_lines", "max_rounds", "fork_after", "max_rework"):
+    for key in ("max_files", "max_lines", "max_rounds", "fork_after", "stop_after", "max_rework"):
         number(opts[key], key, integer=True, zero=key == "max_rework")
     for key in ("command_timeout", "max_seconds"):
         number(opts[key], key)
@@ -412,8 +412,15 @@ class Improvement:
             s.update(final_commit=s["best_commit"], stalled=s["stalled"] + 1)
             s["scope"], s["diff_sha256"], _ = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
         s["rounds"].append(s.pop("pending"))
+        has_improvement = s["best_commit"] != s["baseline_head"]
         more = row["round"] < s["max_rounds"] and not s["reworks"]
-        if more and s["stalled"] >= self.opts["fork_after"]:
+        early_stop = ""
+        if more and has_improvement and s["stalled"] >= self.opts["stop_after"]:
+            more = False
+            early_stop = f"连续 {s['stalled']} 轮没有进一步改善，已提前结束实验"
+            row["early_stop"] = early_stop
+            s["early_stop_reason"] = early_stop
+        elif more and not has_improvement and s["stalled"] >= self.opts["fork_after"]:
             old = s["branch"]
             branch = re.sub(r"-fork\d+$", "", old) + f"-fork{row['round']}"
             git(self.wt, "switch", "--no-track", "-c", branch, s["best_commit"])
@@ -421,8 +428,11 @@ class Improvement:
             s.update(branch=branch, stalled=0)
             row["fork"] = branch
         s.update(phase="execute" if more else "verify", tree_digest=digest(strict_snapshot(self.wt)))
+        fork_note = f"，已切换分支 {row['fork']}" if row.get("fork") else ""
         self.checkpoint((f"指标 {value}，" if value is not None else "") +
-                        reason + ("，保留改动" if keep else "，已回退"), "round_done")
+                        reason + ("，保留改动" if keep else "，已回退") + fork_note, "round_done")
+        if early_stop:
+            self.checkpoint(early_stop, "early_stop")
         if s["reworks"] and not keep:
             self.rework([reason, *s["feedback"]])
 
@@ -433,8 +443,52 @@ class Improvement:
         s.update(reworks=s["reworks"] + 1, feedback=feedback, phase="execute")
         self.checkpoint("已记录问题，准备返工", "rework")
 
+    def _squash_message(self):
+        title = " ".join(redact(self.doc["title"]).split())
+        title = re.sub(r"[\x00-\x1f\x7f]", "", title).strip()
+        if len(title) > 72:
+            title = title[:72].rstrip()
+        return f"optiscout: {title or self.doc['id']}（计划 {self.doc['id']}）"
+
+    def squash(self):
+        """在最终验证和审查前把保留改动整理为单个提交，树对象与差异指纹保持不变。"""
+        s = self.s
+        base, tip = s["baseline_head"], s["final_commit"]
+        if tip == base or not s.get("scope", {}).get("files"):
+            return
+        if self.metric and s["best_commit"] == base:
+            return
+        check_location(self.root, self.wt, s)
+        if status(self.wt):
+            raise ValueError("整理提交前独立工作树不干净，请人工核对")
+        msg = self._squash_message()
+        parents = git(self.wt, "rev-list", "--parents", "-n", "1", tip).split()[1:]
+        subject = git(self.wt, "log", "-1", "--format=%s", tip)
+        if parents == [base] and subject == msg:
+            return
+        safe_tree(self.wt)
+        old_tree = git(self.wt, "rev-parse", tip + "^{tree}")
+        old_checked, old_sha, _ = final_diff(self.wt, self.doc, self.opts, tip)
+        if old_sha != s.get("diff_sha256") or old_checked != s.get("scope"):
+            raise ValueError("整理提交前差异指纹不一致，已停止")
+        if digest(strict_snapshot(self.wt)) != s.get("tree_digest"):
+            raise Tamper("整理提交前工作树快照已变化，已停止并保留现场")
+        new_tip = git(self.wt, "-c", "user.name=optiscout", "-c", "user.email=optiscout@localhost",
+                      "commit-tree", old_tree, "-p", base, "-m", msg)
+        git(self.wt, "update-ref", "refs/heads/" + s["branch"], new_tip, tip)
+        new_tree = git(self.wt, "rev-parse", new_tip + "^{tree}")
+        new_checked, new_sha, _ = final_diff(self.wt, self.doc, self.opts, new_tip)
+        if (new_tree != old_tree or head(self.wt) != new_tip or status(self.wt)
+                or new_sha != old_sha or new_checked != old_checked):
+            raise ValueError("整理提交后树对象或差异指纹不一致，已停止")
+        s.update(final_commit=new_tip, best_commit=new_tip,
+                 tree_digest=digest(strict_snapshot(self.wt)),
+                 scope=new_checked, diff_sha256=new_sha)
+        self.checkpoint("已将保留改动整理为单个提交，准备最终验证", "commit_squashed")
+
     def verify(self):
         s = self.s
+        self.squash()
         rows = [self.command("verify", cmd, i) for i, cmd in enumerate(self.doc["verify_commands"])]
         s["verification"] = "通过" if rows else "无自动验证，请人工验收"
         if not all(row["ok"] for row in rows):
@@ -576,6 +630,8 @@ def _deliver(folder, pid, *, merge, cfg, on_event):
     tip = s["final_commit"]
     if merge:
         if s["status"] == "adopted":
+            if s.get("worktree_cleaned"):
+                raise ValueError("本次改进已采纳且独立工作树已清理，无需重复操作")
             raise ValueError("本次改进已采纳，无需重复合并，可以运行 discard 清理工作树")
         check_location(root, wt, s)
         if (s["status"] != "done" or s["phase"] != "done" or s.get("tamper_warning")
@@ -610,11 +666,27 @@ def _deliver(folder, pid, *, merge, cfg, on_event):
         if git(root, "rev-parse", "--abbrev-ref", "HEAD") != branch:
             raise ValueError("采纳前当前分支已切换，请检查 git status")
         git(root, "merge", "--ff-only", "--no-overwrite-ignore", tip)
-        s.update(status="adopted", summary=f"已快进合并到 {branch}，未推送。可以运行 discard 清理工作树，不影响已合并的代码。")
+        s.update(status="adopted", adopted_branch=branch, worktree_cleaned=False,
+                 summary=f"已快进合并到 {branch}，未推送。可以运行 discard 清理工作树，不影响已合并的代码。")
+        event = "adopted"
     else:
+        if s["status"] == "adopted" and s.get("worktree_cleaned"):
+            raise ValueError("独立工作树和分支已清理，已采纳的代码不受影响")
         remove_worktree(root, wt, s)
-        s.update(status="discarded", summary="已删除本次独立工作树和分支，保留审查证据。")
-    publish(folder, s, s["status"], on_event)
+        if s["status"] == "adopted":
+            target_branch = s.get("adopted_branch")
+            if not target_branch:
+                m = re.search(r"已快进合并到\s+([^，。\s]+)", str(s.get("summary") or ""))
+                target_branch = m[1] if m else ""
+            summary = (f"已采纳并快进合并到 {target_branch}（未推送），独立工作树和分支已清理"
+                       if target_branch else "已采纳并快进合并（未推送），独立工作树和分支已清理")
+            s.update(status="adopted", worktree_cleaned=True, worktree="", summary=summary)
+            event = "worktree_cleaned"
+        else:
+            s.update(status="discarded", worktree_cleaned=True, worktree="",
+                     summary="已删除本次独立工作树和分支，保留审查证据。")
+            event = "discarded"
+    publish(folder, s, event, on_event)
     return result(s)
 
 

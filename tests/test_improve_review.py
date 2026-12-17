@@ -215,7 +215,11 @@ class ExperimentTests(ImproveCase):
         self.assertEqual(s["status"], "done", s["summary"])
         self.assertEqual(s["best_value"], 20)
         self.assertEqual([r["kept"] for r in s["rounds"]], [True, True, True])
-        self.assertTrue(git(self.wt, "log", "-1", "--format=%s").startswith("rework:"))
+        commits = git(self.wt, "log", "--format=%s", self.base + "..HEAD").splitlines()
+        self.assertEqual(len(commits), 1)
+        self.assertTrue(commits[0].startswith("optiscout: "))
+        self.assertEqual(git(self.wt, "rev-parse", "HEAD^{tree}"),
+                         git(self.wt, "rev-parse", s["rounds"][2]["commit"] + "^{tree}"))
 
     def test_review_rework_rejects_regression(self):
         self.measured()
@@ -249,7 +253,9 @@ class ExperimentTests(ImproveCase):
         self.assertEqual(s["status"], "failed", s["summary"])
         self.assertEqual([r["kept"] for r in s["rounds"]], [True, True, False, False])
         self.assertEqual(s["best_value"], base + 1)
-        self.assertEqual(s["final_commit"], s["rounds"][1]["commit"])
+        self.assertEqual(s["final_commit"], s["best_commit"])
+        self.assertEqual(git(self.wt, "rev-parse", s["final_commit"] + "^{tree}"),
+                         git(self.wt, "rev-parse", s["rounds"][1]["commit"] + "^{tree}"))
         self.assertFalse(s["adopt_cmd"])
 
     def test_rework_tolerance_does_not_accumulate(self):
@@ -260,7 +266,9 @@ class ExperimentTests(ImproveCase):
         self.assertEqual(s["status"], "failed", s["summary"])
         self.assertEqual([r["kept"] for r in s["rounds"]], [True, True, True, False])
         self.assertEqual(s["best_value"], 2)
-        self.assertEqual(s["final_commit"], s["rounds"][2]["commit"])
+        self.assertEqual(s["final_commit"], s["best_commit"])
+        self.assertEqual(git(self.wt, "rev-parse", s["final_commit"] + "^{tree}"),
+                         git(self.wt, "rev-parse", s["rounds"][2]["commit"] + "^{tree}"))
         self.assertFalse(s["adopt_cmd"])
 
     def test_rework_delete_own_helper(self):

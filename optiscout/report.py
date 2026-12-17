@@ -1,5 +1,4 @@
 """只从本地记录生成报告，不执行候选中的验证命令。"""
-import html
 import re
 
 from .privacy import detect_secret, redact, safe_data, valid_url
@@ -19,8 +18,9 @@ CATEGORIES = dict(performance="性能", correctness="正确性", reinvented_whee
 
 
 def text(value):
-    s = redact("待确认" if value is None else str(value)).replace("\n", " ")
-    return re.sub(r"([\\|\[\]*_~#\x60])", r"\\\1", html.escape(s, quote=False))
+    s = redact("待确认" if value is None else str(value)).replace("\r", " ").replace("\n", " ")
+    s = re.sub(r"([\\|\[\]*_~#\x60<])", r"\\\1", s)
+    return re.sub(r"^(\s*)>", r"\1\\>", s)
 
 
 def link(ref):
@@ -175,17 +175,22 @@ def attach_improvements(data, folder):
     if rows:
         md += marker
     for row in rows:
+        cleaned = bool(row.get("worktree_cleaned")) or row.get("status") == "discarded"
         md += "\n### " + text(row["plan_id"]) + "\n\n"
         md += "- 结论　" + text(row.get("summary")) + "\n"
-        md += "- 工作树　" + _code_line(row.get("worktree")) + "\n"
+        if not cleaned and row.get("worktree"):
+            md += "- 工作树　" + _code_line(row.get("worktree")) + "\n"
         md += "- 验证　" + text(row.get("verification")) + "\n"
         review = row.get("review") if isinstance(row.get("review"), dict) else {}
         md += "- 审查　" + VERDICT.get(str(review.get("verdict")), "待审查") + "\n"
         for issue in review.get("issues", []) if isinstance(review.get("issues"), list) else []:
             if isinstance(issue, dict):
                 md += "  - " + SEVERITY.get(str(issue.get("severity")), "待定") + "　" + text(issue.get("message")) + "\n"
+        discard_title = row.get("discard_label") or (
+            "清理工作树（不影响已合并代码）" if row.get("status") == "adopted" else "放弃并清理"
+        )
         for key, label in (("evidence_path", "证据"), ("resume_cmd", "续跑"), ("adopt_cmd", "确认采纳合并"),
-                           ("discard_cmd", "放弃并清理")):
+                           ("discard_cmd", discard_title)):
             if row.get(key):
                 md += f"- {label}　" + _code_line(row[key]) + "\n"
     data["markdown"] = md

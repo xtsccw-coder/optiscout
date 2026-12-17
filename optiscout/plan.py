@@ -115,17 +115,66 @@ def _path(root, name):
     return path
 
 
-def plan_commands(doc):
+def _check_note(note, label):
+    if (not isinstance(note, str) or not note.strip() or re.search(r"[\x00-\x1f\x7f]", note)
+            or redact(note) != note or "[疑似密钥:" in note):
+        raise ValueError(f"{label} 须为不含密钥或控制符的非空单行中文说明")
+
+
+def _validate_command_notes(obj):
+    if "command_notes" not in obj or obj["command_notes"] is None:
+        return
+    notes = obj["command_notes"]
+    if not isinstance(notes, dict):
+        raise ValueError("command_notes 必须是对象")
+    unknown = set(notes) - {"verify_commands", "metric", "guards"}
+    if unknown:
+        raise ValueError(f"command_notes 包含不支持的字段：{', '.join(sorted(unknown))}")
+    if "verify_commands" in notes and notes["verify_commands"] is not None:
+        vnotes = notes["verify_commands"]
+        if not isinstance(vnotes, list) or len(vnotes) != len(obj["verify_commands"]):
+            raise ValueError("command_notes.verify_commands 必须与 verify_commands 一一对应")
+        for note in vnotes:
+            _check_note(note, "command_notes.verify_commands")
+    if "metric" in obj:
+        guards = obj["metric"].get("guards", [])
+        if "metric" in notes and notes["metric"] is not None:
+            _check_note(notes["metric"], "command_notes.metric")
+        if "guards" in notes and notes["guards"] is not None:
+            gnotes = notes["guards"]
+            if not isinstance(gnotes, list) or len(gnotes) != len(guards):
+                raise ValueError("command_notes.guards 必须与 metric.guards 一一对应")
+            for note in gnotes:
+                _check_note(note, "command_notes.guards")
+    else:
+        if notes.get("metric") not in (None, ""):
+            raise ValueError("计划无 metric 时，command_notes.metric 必须为空")
+        if notes.get("guards") not in (None, []):
+            raise ValueError("计划无 metric 时，command_notes.guards 必须为空")
+
+
+def plan_command_items(doc):
+    notes = doc.get("command_notes") if isinstance(doc.get("command_notes"), dict) else {}
     if "metric" in doc:
         metric = doc["metric"]
         _validate_metric(metric)
-        yield "指标", metric["command"]
-        for cmd in metric.get("guards", []):
-            yield "Guard", cmd
+        m_note = notes.get("metric") if isinstance(notes.get("metric"), str) else ""
+        yield "指标", metric["command"], m_note.strip()
+        g_notes = notes.get("guards") if isinstance(notes.get("guards"), list) else []
+        for idx, cmd in enumerate(metric.get("guards", [])):
+            g_note = g_notes[idx] if idx < len(g_notes) and isinstance(g_notes[idx], str) else ""
+            yield "Guard", cmd, g_note.strip()
     if not isinstance(doc.get("verify_commands"), list):
         raise ValueError("计划 verify_commands 应为命令数组")
-    for cmd in doc["verify_commands"]:
-        yield "验证", cmd
+    v_notes = notes.get("verify_commands") if isinstance(notes.get("verify_commands"), list) else []
+    for idx, cmd in enumerate(doc["verify_commands"]):
+        v_note = v_notes[idx] if idx < len(v_notes) and isinstance(v_notes[idx], str) else ""
+        yield "验证", cmd, v_note.strip()
+
+
+def plan_commands(doc):
+    for kind, cmd, _ in plan_command_items(doc):
+        yield kind, cmd
 
 
 def _validate_metric(m):
@@ -171,6 +220,7 @@ def _validate(obj, root):
             raise ValueError("检查命令不得合并或推送代码")
         if re.search(r"(?i)\boptiscout\b.*?\b(?:approve|reject|improve|adopt|discard)\b", cmd):
             raise ValueError("检查命令不得审批计划或操作改进工作树")
+    _validate_command_notes(obj)
     deletes = obj.get("allow_delete", [])
     if not isinstance(deletes, list) or not all(isinstance(p, str) and p in obj["files"] for p in deletes):
         raise ValueError("allow_delete 只能逐个列出 files 中允许删除的路径")
@@ -219,14 +269,29 @@ def _markdown(doc):
     section("6. 选择理由与放弃的方案", [doc["rationale"], *doc["rejected_alternatives"]])
     section("7. 实施步骤", [f"{i}. {s}" for i, s in enumerate(doc["steps"], 1)])
     section("8. 禁止事项", doc["prohibitions"])
+    def cmd_block(label, cmd, note=""):
+        head = f"- {label}　{text(note)}" if note else f"- {label}"
+        lines.extend([head, "", "      " + cmd, ""])
+
+    notes = doc.get("command_notes") if isinstance(doc.get("command_notes"), dict) else {}
     if doc.get("allow_delete"):
         section("明确允许删除", doc["allow_delete"])
     if m := doc.get("metric"):
-        section("实验指标", [m["command"], str(m.get("regex", m.get("json_path"))),
-                         f"方向 {m['direction']}，最小改善 {m.get('min_delta', 0)}",
-                         *("Guard " + s for s in m.get("guards", []))])
-    section("9. 验证与人工验收", [*("命令 " + s for s in doc["verify_commands"]),
-                                   *("人工 " + s for s in doc["manual_acceptance"])])
+        lines.extend(["", "## 实验指标", ""])
+        m_note = notes.get("metric").strip() if isinstance(notes.get("metric"), str) else ""
+        cmd_block("指标命令", m["command"], m_note)
+        lines.append("- 提取规则　" + text(str(m.get("regex", m.get("json_path")))))
+        lines.append(f"- 方向 {m['direction']}，最小改善 {m.get('min_delta', 0)}")
+        g_notes = notes.get("guards") if isinstance(notes.get("guards"), list) else []
+        for idx, g in enumerate(m.get("guards", [])):
+            g_note = g_notes[idx].strip() if idx < len(g_notes) and isinstance(g_notes[idx], str) else ""
+            cmd_block("Guard", g, g_note)
+    lines.extend(["", "## 9. 验证与人工验收", ""])
+    v_notes = notes.get("verify_commands") if isinstance(notes.get("verify_commands"), list) else []
+    for idx, cmd in enumerate(doc["verify_commands"]):
+        v_note = v_notes[idx].strip() if idx < len(v_notes) and isinstance(v_notes[idx], str) else ""
+        cmd_block("验证命令", cmd, v_note)
+    lines.extend("- 人工 " + text(s) for s in doc["manual_acceptance"])
     section("10. STOP 条件与项目基线", [*doc["stop_conditions"], "HEAD " + (doc["baseline_head"] or "无"),
                                            "文件摘要 " + doc["baseline_files_digest"]])
     return "\n".join(lines) + "\n"
@@ -255,7 +320,7 @@ def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_r
     if not result:
         raise ValueError("方案员未启用或没有返回计划，请检查离线配置")
     doc = safe_data({k: result.get(k) for k in (*TEXT, *LISTS)})
-    for key in ("metric", "allow_delete"):
+    for key in ("metric", "allow_delete", "command_notes"):
         if result.get(key) is not None:
             doc[key] = safe_data(result[key])
     if isinstance(doc["manual_acceptance"], str):

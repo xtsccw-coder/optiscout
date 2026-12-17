@@ -652,6 +652,7 @@ def _load_plans(folder: Path, evaluated_plans=None, state: dict | None = None) -
             "cost": str(doc.get("cost") or ""),
             "verify_commands": [str(x) for x in _arr(doc.get("verify_commands"))],
             "metric": _obj(doc.get("metric")),
+            "command_notes": _obj(doc.get("command_notes")),
             "allow_delete": [str(x) for x in _arr(doc.get("allow_delete"))],
             "manual_acceptance": [str(x) for x in _arr(doc.get("manual_acceptance"))],
             "prohibitions": [str(x) for x in _arr(doc.get("prohibitions"))],

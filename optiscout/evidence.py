@@ -40,18 +40,29 @@ def markdown(s):
     for row in s["rounds"]:
         decision = "保留" if row["kept"] else "未保留"
         lines.append(f"- 第 {row['round']} 轮　{decision}　{text(row['reason'])}")
-        for key, label in (("metric", "指标"), ("commit", "提交"), ("fork", "分叉"), ("rejected_tree", "被拒绝的树")):
+        for key, label in (("metric", "指标"), ("commit", "提交"), ("fork", "分叉"),
+                           ("early_stop", "提前结束"), ("rejected_tree", "被拒绝的树")):
             if row.get(key) is not None:
                 lines.append(f"  - {label}　{text(row[key])}")
+    if s.get("early_stop_reason") and not any(row.get("early_stop") for row in s["rounds"]):
+        lines.append(f"- 提前结束　{text(s['early_stop_reason'])}")
     lines += ["", "## 验证和测量", ""]
     for c in s["checks"]:
         outcome = "超时" if c["timed_out"] else "通过" if c["ok"] else "失败"
         lines += [f"- {c['kind']}　{outcome}　{c['seconds']} 秒　{text(c['output'])}",
                   "", "      " + c["command"], "", "  " + text(c["summary"] or "无输出")]
     lines += ["", "## 基线和调用记录", ""]
-    for key, label in (("content_digest", "计划指纹"), ("baseline_head", "基线"), ("branch", "分支"),
-                       ("worktree", "工作树"), ("final_commit", "当前提交"), ("diff_sha256", "差异指纹")):
+    cleaned = bool(s.get("worktree_cleaned")) or s.get("status") == "discarded"
+    meta = [("content_digest", "计划指纹"), ("baseline_head", "基线")]
+    if s.get("adopted_branch"):
+        meta.append(("adopted_branch", "采纳分支"))
+    if not cleaned:
+        meta += [("branch", "分支"), ("worktree", "工作树")]
+    meta += [("final_commit", "当前提交"), ("diff_sha256", "差异指纹")]
+    for key, label in meta:
         lines.append(f"- {label}　{text(s.get(key))}")
+    if cleaned:
+        lines.append("- 工作树状态　已清理")
     lines.append(f"- 共 {len(s['calls'])} 次调用，输入 {s['budget']['input_chars_used']} 字符，累计用时 {s['elapsed_seconds']} 秒")
     for call in s["calls"]:
         lines.append(f"- {text(call['role'])}　{text(call['backend'])}　{call.get('seconds', '待确认')} 秒")

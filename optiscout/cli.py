@@ -11,7 +11,7 @@ from .backends import Backend
 from .common import ID_RE, ROOT, check_path, config
 from .improve import adopt, discard, improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
-from .plan import _folder, _load, _state, _validate, approve_plan, plan, plan_commands, reject_plan
+from .plan import _folder, _load, _state, _validate, approve_plan, plan, plan_command_items, reject_plan
 from .patrol import dismiss_change, run_patrol
 from .privacy import redact
 from .records import build_resume_cmd, extract_resume_options, find_plan_runs, list_runs, optional
@@ -27,6 +27,18 @@ ROLE_LABELS = {"planner": "方案员", "patrol_judge": "巡逻评审员", "analy
 ROLE_LABELS.update(executor="执行者", reviewer="审查员")
 PLAN_ACTIONS = ("approve", "reject", "improve", "adopt", "discard")
 PLAN_ID_RE = re.compile(r"\d{3,}-[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
+KNOWN_STATE_HINTS = (
+    "已采纳",
+    "独立工作树和分支已清理",
+    "无需重复",
+    "找不到对应的独立工作树",
+    "该计划已停止",
+    "尚未通过验证和交叉审查",
+    "分离 HEAD",
+    "工作区不干净",
+    "重新定方案",
+    "，请核对后运行 ",
+)
 
 
 class Parser(argparse.ArgumentParser):
@@ -259,7 +271,7 @@ class ProgressPrinter:
         line = None
         if stage == "improve":
             if event in ("improve_start", "baseline_done", "check_done", "round_committed", "round_done",
-                         "verification_done", "rework", "model_start"):
+                         "early_stop", "commit_squashed", "verification_done", "rework", "model_start"):
                 phase = ROLE_LABELS.get(data.get("role"), "改进")
                 line = f"[{phase}·第 {row['current']} 轮] {msg}"
         elif event == "stage_start":
@@ -320,7 +332,6 @@ def error_info(
     state: dict | None = None,
     fallback_options: dict | None = None,
 ):
-    hint = "请核对配置和目录状态，或用上方续跑命令继续。"
     resume_cmd = build_resume_cmd(
         state,
         fallback_options=fallback_options,
@@ -328,6 +339,7 @@ def error_info(
         target=target,
         run_dir=run_dir,
     )
+    hint = "请核对配置和目录状态，或用下方续跑命令继续。" if resume_cmd else "请核对配置和目录状态。"
     if isinstance(exc, FileNotFoundError):
         message = f"找不到文件 {exc.filename or str(exc)}"
         hint = "请检查路径和文件名，或移除 --config 使用默认配置。"
@@ -362,6 +374,8 @@ def error_info(
             hint = f"请对原运行目录（不含 preview/）执行 {command}。"
         elif "请先完成 scan" in message:
             hint = "请先对目标项目执行 optiscout <项目目录> 或 optiscout scan <项目目录>。"
+        elif any(token in message for token in KNOWN_STATE_HINTS):
+            hint = ""
     info = dict(type=type(exc).__name__, message=redact(message), hint=hint)
     if resume_cmd:
         info["resume_cmd"] = resume_cmd
@@ -468,24 +482,53 @@ def resolve_plan_args(args):
     args.target, args.plan_id, args.reason = folder, pid, reason or ""
 
 
+def _print_plan_commands(doc):
+    for kind, cmd, note in plan_command_items(doc):
+        if note:
+            print(f"[{kind}] {redact(note)}")
+            print(f"  命令：{redact(cmd)}")
+        else:
+            print(kind, redact(cmd))
+
+
 def print_improvement(data):
     print(data["summary"])
+    cleaned = bool(data.get("worktree_cleaned")) or data.get("status") == "discarded"
+    if not cleaned and data.get("branch"):
+        print("分支", data["branch"])
     print("改动文件", "、".join(data["changed_files"]) or "无")
     print("验证", data["verification"])
     review = data.get("review") or {}
     print("审查", VERDICT.get(review.get("verdict"), "尚未通过"))
-    for row in review.get("issues", []):
-        print("  -", SEVERITY.get(row["severity"], "待定"), row["message"])
+    is_done = data.get("status") == "done"
+    if is_done:
+        for row in review.get("issues", []):
+            print("  -", SEVERITY.get(row["severity"], "待定"), row["message"])
     print("证据：", data["evidence_path"])
-    for title, values in (("告警", [v for v in data["warnings"] if v != data["summary"]]),
-                          ("人工验收", data["manual_acceptance"])):
-        if values:
-            print(title + "：")
-            for value in values:
-                print("  -", value)
-    for key, title in (("resume_cmd", "续跑"), ("adopt_cmd", "确认采纳合并"), ("discard_cmd", "放弃并清理")):
+    warnings = [v for v in data["warnings"] if v != data["summary"]]
+    if warnings:
+        print("告警：")
+        for value in warnings:
+            print("  -", value)
+    if is_done and data["manual_acceptance"]:
+        print("人工验收：")
+        for value in data["manual_acceptance"]:
+            print("  -", value)
+    discard_title = data.get("discard_label") or (
+        "清理工作树（不影响已合并代码）" if data.get("status") == "adopted" else "放弃并清理"
+    )
+    for key, title in (("resume_cmd", "续跑"), ("adopt_cmd", "确认采纳合并"), ("discard_cmd", discard_title)):
         if data[key]:
             print(title + "：", data[key])
+
+
+def print_delivery(command, data):
+    print(data["summary"])
+    if command == "adopt" and data.get("discard_cmd"):
+        label = data.get("discard_label") or "清理工作树（不影响已合并代码）"
+        print(label + "：", data["discard_cmd"])
+    elif command == "discard" and data.get("evidence_path"):
+        print("证据：", data["evidence_path"])
 
 
 def main(argv=None):
@@ -617,8 +660,8 @@ def main(argv=None):
             output["data"] = data
             if not machine:
                 print(data.get("message") or f"已生成待审批计划 {data['id']}　{Path(args.target) / data['md_file']}")
-                for kind, cmd in plan_commands(data):
-                    print(kind, cmd)
+                if not data.get("dry_run"):
+                    _print_plan_commands(data)
                 if data.get("allow_delete"):
                     print("允许删除", "、".join(data["allow_delete"]))
         elif command == "dismiss":
@@ -637,8 +680,7 @@ def main(argv=None):
                 directory = _folder(folder)
                 doc, _, _ = _load(directory, pid)
                 _validate(doc, check_path(Path(_state(directory)["target"]).resolve()))
-                for kind, cmd in plan_commands(doc):
-                    print(kind, redact(cmd))
+                _print_plan_commands(doc)
             output["data"] = (approve_plan(folder, pid) if command == "approve"
                               else reject_plan(folder, pid, args.reason))
             if not machine:
@@ -664,7 +706,10 @@ def main(argv=None):
                     type=data["error_type"], message=data["summary"], resume_cmd=data["resume_cmd"],
                     hint="请核对 evidence.md 和独立工作树"))
             if not machine:
-                print_improvement(data)
+                if command == "improve":
+                    print_improvement(data)
+                else:
+                    print_delivery(command, data)
         else:
             if command == "probe":
                 args.target = "."
@@ -712,7 +757,8 @@ def main(argv=None):
         output.update(ok=False, status=status, data=None, error=err)
         if not machine:
             print("未完成：" + err["message"], file=sys.stderr)
-            print("建议：" + err["hint"], file=sys.stderr)
+            if err.get("hint"):
+                print("建议：" + err["hint"], file=sys.stderr)
             if err.get("resume_cmd"):
                 print("续跑命令：" + err["resume_cmd"], file=sys.stderr)
     if machine:
