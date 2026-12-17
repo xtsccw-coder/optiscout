@@ -16,7 +16,7 @@ from .budget import BudgetController, BudgetExceeded
 from .common import (check_path, config, digest, number, prompt, read, resolve_role,
                      validate_improve_roles, write_lock)
 from .evidence import directory, plain, publish, result
-from .plan import _digest, _folder, _id, _ledger, _load, _state, verify_plan_approval
+from .plan import _digest, _folder, _id, _ledger, _load, _state, measurement_issues, verify_plan_approval
 from .privacy import redact, safe_data
 from .records import extract_resume_options
 from .snapshot import Tamper, diff_snapshots, reparse, safe_tree, strict_snapshot, tree_entries
@@ -376,6 +376,7 @@ class Improvement:
 
     def prepare(self):
         file = plain(self.path / "evidence.json")
+        warnings = [message for _, message in measurement_issues(self.doc)]
         if file.exists():
             s = self.s = read(file)
             if (s["plan_id"] != self.doc["id"] or s["content_digest"] != self.doc["content_digest"]
@@ -394,13 +395,18 @@ class Improvement:
             self.budget.calls_used = s["budget"]["calls_used"]
             self.budget.input_chars_used = s["budget"]["input_chars_used"]
             self.start -= s["elapsed_seconds"]
+            missing = [message for message in warnings if message not in s["warnings"]]
+            if missing:
+                s["warnings"].extend(missing)
+                self.checkpoint(s["summary"])
             return
         if self.wt.exists():
             raise ValueError("工作树已存在且无有效断点，请先人工检查")
         branch = f"optiscout/{self.doc['id']}-{datetime.now():%Y%m%d-%H%M%S}"
         base = self.doc["baseline_head"]
         self.path.mkdir(parents=True, exist_ok=True)
-        warnings = ["主工作区有未提交改动，本次仅从获批提交创建独立工作树。"] if status(self.root) else []
+        if status(self.root):
+            warnings.append("主工作区有未提交改动，本次仅从获批提交创建独立工作树。")
         git(self.root, "worktree", "add", "-b", branch, self.wt, base)
         self.s = dict(plan_id=self.doc["id"], content_digest=self.doc["content_digest"], roles=self.identity,
                       baseline_head=base, branch=branch, worktree=str(self.wt), final_commit=base,

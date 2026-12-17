@@ -1,6 +1,9 @@
 """只读生成任务书。批准由本地显式操作写入独立账本。"""
 import hashlib
+import ntpath
 import re
+import shlex
+import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .common import ID_RE, check_path, config, digest, number, read, save, write_lock
@@ -195,7 +198,185 @@ def _validate_metric(m):
             raise ValueError("指标正则无效") from exc
 
 
-def _validate(obj, root):
+class MeasurementConflict(ValueError):
+    """方案员可以通过更换测量入口修正的冲突。"""
+
+
+def _command_parts(command):
+    # 保留 Windows 路径中的反斜杠，按引号外的连接符分开检查各条命令。
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="&|;")
+    lexer.whitespace_split = True
+    lexer.commenters = lexer.escape = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        # 不完整的引号也不能让旧批准在读取时失效。
+        tokens = command.split()
+    args = []
+    for token in tokens:
+        if re.fullmatch(r"[&|;]+", token):
+            if args:
+                yield args
+                args = []
+        else:
+            args.append(token)
+    if args:
+        yield args
+
+
+def _module_paths(module):
+    path = module.replace(".", "/")
+    yield path + ".py"
+    yield path + "/__main__.py"
+    yield path + "/__init__.py"
+    for parent in PurePosixPath(path).parents:
+        if parent.parts:
+            yield parent.as_posix() + "/__init__.py"
+
+
+def _python_entry(args):
+    """返回 Python 实际运行的模块或脚本，不把内联代码和脚本参数当成入口。"""
+    args = iter(args)
+    for arg in args:
+        if arg == "--":
+            return "script", next(args, ""), []
+        if not arg.startswith("-"):
+            return "script", arg, []
+        if arg in ("-X", "-W", "--check-hash-based-pycs"):
+            next(args, None)
+        elif match := re.fullmatch(r"-[bBdEhiIOPqRsSuvVx]*([cm])(.*)", arg):
+            if match[1] == "c":
+                break
+            return "module", match[2] or next(args, ""), list(args)
+    return None, "", []
+
+
+def _script_configs(runner, args):
+    make = runner.endswith("make")
+    directory = ""
+    configs = []
+    args = iter(args)
+    for arg in args:
+        flag, _, value = arg.partition("=")
+        if flag in ("--prefix", "--cwd", "-C", "--directory"):
+            directory = value or next(args, "")
+        elif make and flag in ("-f", "--file", "--makefile"):
+            configs.append(value or next(args, ""))
+        elif make and arg.startswith("-f"):
+            configs.append(arg[2:])
+    defaults = ("Makefile", "GNUmakefile") if make else ("package.json",)
+    for name in configs or defaults:
+        if name:
+            yield ntpath.join(directory, name)
+
+
+def _entries(args, depth=0):
+    """逐个给出可能的入口和它是否也可能是测试发现目录。只作静态检查。"""
+    runner = ntpath.basename(args[0]).lower().removesuffix(".exe").removesuffix(".cmd")
+    rest = args[1:]
+    if re.fullmatch(r"(?:pythonw?|py|pypy)(?:\d+(?:\.\d+)*)?", runner):
+        mode, entry, rest = _python_entry(rest)
+        if not entry:
+            return
+        if mode == "script":
+            yield entry, False
+            return
+        for path in _module_paths(entry):
+            yield path, False
+        runner = entry.lower()
+        if runner not in ("pytest", "unittest"):
+            return
+    elif runner in ("cmd", "bash", "sh", "pwsh", "powershell") and depth < 2:
+        for i, arg in enumerate(rest):
+            if arg.lower() in ("/c", "-c", "-command") and rest[i + 1:]:
+                nested = rest[i + 1:]
+                if len(nested) == 1:
+                    for part in _command_parts(nested[0]):
+                        yield from _entries(part, depth + 1)
+                else:
+                    yield from _entries(nested, depth + 1)
+                break
+    elif runner in ("npm", "pnpm", "yarn", "make", "gmake", "nmake"):
+        for path in _script_configs(runner, rest):
+            yield path, False
+        # 脚本名和 make 目标不是路径，另查显式传给脚本的参数。
+        if "--" not in rest:
+            return
+        rest = rest[rest.index("--") + 1:]
+    else:
+        yield args[0], False
+
+    tests = runner in ("pytest", "py.test", "unittest")
+    for arg in rest:
+        if arg.startswith("-"):
+            if "=" not in arg:
+                continue
+            arg = arg.partition("=")[2]
+        target = arg.partition("::")[0]
+        if not target:
+            continue
+        yield target, tests
+        if tests and not target.endswith(".py") and all(s.isidentifier() for s in target.split(".")):
+            # unittest 允许包.模块.测试类.方法，模块可以在任一层结束。
+            parts = target.split(".")
+            for end in range(1, len(parts) + 1):
+                yield "/".join(parts[:end]) + ".py", False
+    # 测试运行器会自己去找命令里没写出的文件：conftest.py 一律加载，没给路径时还会自动发现测试文件。
+    if runner in ("pytest", "py.test"):
+        yield _CONFTEST, False
+        if not any(re.search(r"[\\/]|::|\.py$", arg, re.I) for arg in rest if not arg.startswith("-")):
+            yield _DISCOVERED, False
+    elif runner == "unittest":
+        positional, items = [], iter(rest)
+        for arg in items:
+            if arg in _UNITTEST_VALUED:
+                next(items, None)
+            elif not arg.startswith("-"):
+                positional.append(arg)
+        if positional in ([], ["discover"]) and not any(
+                a in ("-s", "--start-directory") or a.startswith("--start-directory=") for a in rest):
+            yield _DISCOVERED, False
+
+
+_CONFTEST = re.compile(r"conftest\.py", re.I)
+_DISCOVERED = re.compile(r"test[^\\/]*\.py|[^\\/]*_test\.py", re.I)
+_UNITTEST_VALUED = {"-k", "-s", "-p", "-t", "--start-directory", "--pattern", "--top-level-directory"}
+
+
+def measurement_issues(doc):
+    scope = sorted({PureWindowsPath(name) for key in ("allowed_scope", "files", "allow_delete")
+                    for name in doc.get(key, [])})
+    seen = set()
+    for kind, command in plan_commands(doc):
+        for args in _command_parts(command):
+            for value, directory in _entries(args):
+                auto = isinstance(value, re.Pattern)
+                if auto:
+                    # 命令里没写出这个文件，按文件名在范围里找测试运行器会自动加载的那些。
+                    hit = next((item for item in scope if value.fullmatch(item.name)), None)
+                else:
+                    path = PureWindowsPath(ntpath.normpath(value))
+                    if path.anchor or ".." in path.parts:
+                        continue
+                    if any(path.is_relative_to(item) for item in scope):
+                        hit = path
+                    elif directory:
+                        hit = next((item for item in scope if item.is_relative_to(path)), None)
+                    else:
+                        hit = None
+                if hit is None or (kind, hit) in seen:
+                    continue
+                seen.add((kind, hit))
+                name = hit.as_posix() + ("（测试运行器会自动加载它）" if auto else "")
+                if kind == "验证":
+                    yield kind, f"注意：验证命令运行了执行者可以修改的 {name}，执行者可能削弱测试，请审查测试改动。"
+                else:
+                    yield kind, (f"{kind}命令依赖执行者可以修改的文件 {name}，执行者能改评分。"
+                                 "请把测量写成内联命令（python -c），或使用范围外、基线里已存在的脚本"
+                                 + ("；测试运行器要显式写出范围外的测试路径。" if auto else "。"))
+
+
+def _validate(obj, root, *, check_measurements=True):
     for key in TEXT:
         if not isinstance(obj.get(key), str) or not obj[key].strip():
             raise ValueError(f"计划缺少 {key}")
@@ -228,6 +409,13 @@ def _validate(obj, root):
         path = _path(root, name)
         if path.is_dir() or not any(PurePosixPath(name.replace("\\", "/")).is_relative_to(p) for p in scope):
             raise ValueError("计划文件超出允许范围或指向目录")
+    if check_measurements:
+        warnings = []
+        for kind, message in measurement_issues(obj):
+            if kind != "验证":
+                raise MeasurementConflict(message)
+            warnings.append(message)
+        return warnings
 
 
 def _baseline(root, obj):
@@ -249,6 +437,26 @@ def _digest(doc, md):
     core = {k: v for k, v in doc.items() if k not in
             ("status", "approval", "stale_reason", "content_digest", "effective_status")}
     return digest([core, hashlib.sha256(md.read_bytes()).hexdigest()])
+
+
+def _warning_lines(doc):
+    return ["- " + text(warning) for warning in doc.get("warnings", [])]
+
+
+def _approval_warnings(doc, md, warnings):
+    # 补齐旧任务书或人工编辑后缺少的告警，保留原文，避免原地写入链接目标。
+    doc.pop("warnings", None)
+    if not warnings:
+        return
+    doc["warnings"] = warnings
+    body = md.read_bytes()
+    lines = set(body.splitlines())
+    missing = [line for line in _warning_lines(doc) if line.encode("utf8") not in lines]
+    if missing:
+        with tempfile.NamedTemporaryFile(dir=md.parent, delete_on_close=False) as tmp:
+            tmp.write(body + ("\n" + "\n".join(missing) + "\n").encode("utf8"))
+            tmp.close()
+            Path(tmp.name).replace(md)
 
 
 def _markdown(doc):
@@ -287,6 +495,7 @@ def _markdown(doc):
             g_note = g_notes[idx].strip() if idx < len(g_notes) and isinstance(g_notes[idx], str) else ""
             cmd_block("Guard", g, g_note)
     lines.extend(["", "## 9. 验证与人工验收", ""])
+    lines.extend(_warning_lines(doc))
     v_notes = notes.get("verify_commands") if isinstance(notes.get("verify_commands"), list) else []
     for idx, cmd in enumerate(doc["verify_commands"]):
         v_note = v_notes[idx].strip() if idx < len(v_notes) and isinstance(v_notes[idx], str) else ""
@@ -295,6 +504,20 @@ def _markdown(doc):
     section("10. STOP 条件与项目基线", [*doc["stop_conditions"], "HEAD " + (doc["baseline_head"] or "无"),
                                            "文件摘要 " + doc["baseline_files_digest"]])
     return "\n".join(lines) + "\n"
+
+
+def _planner_doc(result, root):
+    if not result:
+        raise ValueError("方案员未启用或没有返回计划，请检查离线配置")
+    doc = safe_data({k: result.get(k) for k in (*TEXT, *LISTS)})
+    for key in ("metric", "allow_delete", "command_notes"):
+        if result.get(key) is not None:
+            doc[key] = safe_data(result[key])
+    if isinstance(doc["manual_acceptance"], str):
+        doc["manual_acceptance"] = [doc["manual_acceptance"]] if doc["manual_acceptance"].strip() else []
+    if warnings := _validate(doc, root):
+        doc["warnings"] = warnings
+    return doc
 
 
 def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_run=False, on_event=None):
@@ -308,24 +531,25 @@ def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_r
                       offline=offline or saved["offline"] or bool(state.get("simulated")))
     pipeline = Pipeline(opts, cfg)
     pipeline.state["current_stage"] = "plan"
+    data = safe_data(dict(candidate=candidate, card=card, change=change, refs=refs))
     try:
-        result = pipeline.model("planner", safe_data(dict(candidate=candidate, card=card, change=change, refs=refs)))
+        for attempt in range(2):
+            result = pipeline.model("planner", data)
+            if dry_run:
+                return dict(dry_run=True, run_dir=str(folder), message="已写入提示词，未生成可审批计划")
+            try:
+                doc = _planner_doc(result, pipeline.root)
+                break
+            except MeasurementConflict as exc:
+                if attempt:
+                    source = f"--from-patrol {from_patrol}" if from_patrol else f"--only {candidate['id']}"
+                    raise ValueError(f'{exc} 已重写一次，仍未通过。请重试 optiscout plan "{folder}" {source}') from exc
+                data = dict(data, validation_error=redact(exc))
     except (Exception, KeyboardInterrupt):
         if pipeline.state.get("tamper_warning"):
             pipeline.state.update(status="failed", finished=now())
             pipeline.store()
         raise
-    if dry_run:
-        return dict(dry_run=True, run_dir=str(folder), message="已写入提示词，未生成可审批计划")
-    if not result:
-        raise ValueError("方案员未启用或没有返回计划，请检查离线配置")
-    doc = safe_data({k: result.get(k) for k in (*TEXT, *LISTS)})
-    for key in ("metric", "allow_delete", "command_notes"):
-        if result.get(key) is not None:
-            doc[key] = safe_data(result[key])
-    if isinstance(doc["manual_acceptance"], str):
-        doc["manual_acceptance"] = [doc["manual_acceptance"]] if doc["manual_acceptance"].strip() else []
-    _validate(doc, pipeline.root)
     conclusions = list(dict.fromkeys(r["license_risk"] for r in refs))
     if any(r["license_level"] == "danger" for r in refs):
         rule = "GPL/AGPL 只借思路，禁止照抄"
@@ -383,7 +607,10 @@ def _decide(run_dir, plan_id, decision, reason=""):
         if decision == "approved":
             state = _state(folder)
             root = check_path(Path(state["target"]).resolve())
-            _validate(doc, root)
+            # 重复批准仍有效的旧计划时，不给旧指纹补字段，也不签发新的批准。
+            legacy = (doc.get("status") == "approved" and "warnings" not in doc
+                      and _effective(folder, doc, md)[0] == "approved" and any(measurement_issues(doc)))
+            warnings = _validate(doc, root, check_measurements=not legacy)
             _, _, _, refs = _source(folder, state, None if doc["patrol_change_id"] else doc["candidate_id"],
                                      doc["patrol_change_id"])
             if doc["refs"] != refs:
@@ -391,9 +618,12 @@ def _decide(run_dir, plan_id, decision, reason=""):
             if any(r["license_level"] == "danger" for r in refs) and not all(
                     "只借思路，禁止照抄" in value for value in (doc["license_conclusion"], " ".join(doc["prohibitions"]))):
                 raise ValueError("缺少 GPL/AGPL 禁止照抄红线")
+            if legacy:
+                return doc
             doc.update(_baseline(root, doc))
             if not md.is_file():
                 raise ValueError("计划任务书已缺失，无法批准")
+            _approval_warnings(doc, md, warnings)
             doc["content_digest"] = _digest(doc, md)
         else:
             doc["content_digest"] = _digest(doc, md) if md.is_file() else None
@@ -434,7 +664,7 @@ def _effective(folder, doc, md):
     root = check_path(Path(state["target"]).resolve())
     if doc.get("patrol_change_id"):
         _source(folder, state, None, doc["patrol_change_id"])
-    _validate(doc, root)
+    _validate(doc, root, check_measurements=False)
     if any(value != (approval or doc).get(k) for k, value in _baseline(root, doc).items()):
         return "stale", DRIFT
     return status, None

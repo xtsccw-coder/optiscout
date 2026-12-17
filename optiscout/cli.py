@@ -11,7 +11,8 @@ from .backends import Backend
 from .common import ID_RE, ROOT, check_path, config
 from .improve import adopt, discard, improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
-from .plan import _folder, _load, _state, _validate, approve_plan, plan, plan_command_items, reject_plan
+from .plan import (_folder, _load, _state, _validate, approve_plan, measurement_issues, plan,
+                   plan_command_items, reject_plan)
 from .patrol import dismiss_change, run_patrol
 from .privacy import redact
 from .records import build_resume_cmd, extract_resume_options, find_plan_runs, list_runs, optional
@@ -489,6 +490,8 @@ def resolve_plan_args(args):
 
 
 def _print_plan_commands(doc):
+    for _, warning in measurement_issues(doc):
+        print(redact(warning))
     for kind, cmd, note in plan_command_items(doc):
         if note:
             print(f"[{kind}] {redact(note)}")
@@ -685,7 +688,7 @@ def main(argv=None):
             if not machine and command == "approve":
                 directory = _folder(folder)
                 doc, _, _ = _load(directory, pid)
-                _validate(doc, check_path(Path(_state(directory)["target"]).resolve()))
+                _validate(doc, check_path(Path(_state(directory)["target"]).resolve()), check_measurements=False)
                 _print_plan_commands(doc)
             output["data"] = (approve_plan(folder, pid) if command == "approve"
                               else reject_plan(folder, pid, args.reason))
