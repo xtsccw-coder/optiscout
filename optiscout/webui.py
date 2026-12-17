@@ -801,8 +801,15 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
     project_key = state.get("project_key") or _obj(bundle.get("profile")).get("project_key")
     patrol = _load_patrol(root, folder, project_key, state)
     plans = _load_plans(folder, bundle.get("plans"), state)
-    changes = bundle.get("improvements", [])
+    changes = [dict(row) for row in bundle.get("improvements", [])]
     started = {row["plan_id"] for row in changes}
+    for row in changes:
+        pid = row.get("plan_id")
+        row["evidence_file"] = (
+            _exists_rel(folder, f"improve/{pid}/evidence.md")
+            if isinstance(pid, str) and ID_RE.fullmatch(pid)
+            else None
+        )
     for plan in plans:
         pid = plan["id"]
         ready = (plan["effective_status"] == "approved" and bool(plan.get("baseline_head"))

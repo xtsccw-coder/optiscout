@@ -54,8 +54,73 @@
       plan_stale_unapprovable: "该方案已失效且当前无法批准，请修复问题或重新生成方案。",
       plan_rejected_note: "该方案已驳回",
       plan_status: { pending: "待审批", draft: "待审批", approved: "已批准", rejected: "已驳回", stale: "已失效" },
-      approve_cmd: "批准命令", reapprove_cmd: "重新批准", reject_cmd: "驳回命令",
+      plan_flow: { pending: "待审批", approved: "已批准", improving: "改进中", accept: "待你验收", adopted: "已采纳" },
+      plan_stage: { pending: "待审批", approved: "已批准", running: "改进中", partial: "暂停·可续跑", done: "待你验收", adopted: "已采纳", adopted_dirty: "已采纳·待清理", rejected: "已驳回", stale: "已失效", failed: "失败", discarded: "已放弃" },
+      plan_next_kicker: "下一步",
+      approve_cmd: "批准方案", reapprove_cmd: "重新批准", reject_cmd: "驳回方案",
+      plan_approve_hint: "批准即允许下面这些检查命令在独立工作树里运行",
+      plan_improve_btn: "开始改进",
+      plan_improve_hint: "在独立工作树里动手改，你的分支不会被碰",
+      plan_improve_no_git: "当前目录没有 Git 基线提交，请先 git init 并提交一次后再重新定方案。",
+      plan_improve_blocked: "当前暂时不能启动改进，请先处理上方提示的问题。",
+      plan_improving_hint: "正在独立工作树里改代码、跑检查，完成后会自动刷新。",
+      plan_resume_btn: "继续改进",
+      plan_adopt_btn: "确认采纳合并",
+      plan_adopt_hint: "只做快进合并、不推送；采纳前你的工作区要干净",
+      plan_adopt_stale_hint: "主分支已有新提交，采纳时终端会引导你按新基线重新定方案。",
+      plan_discard_btn: "放弃并清理",
+      plan_clean_btn: "清理工作树（不影响已合并代码）",
+      plan_merged_to: (b) => (b ? `已合并到 ${b} ✓` : "已合并 ✓"),
+      plan_cleaned_note: "独立工作树和临时分支已清理，代码已留在主分支。",
+      plan_uncleaned_note: "代码已合并进主分支，可以顺手清掉临时工作树。",
+      plan_discarded_note: "已放弃这次改动并清掉工作树，审查证据留着随时可看。",
+      plan_failed_label: "这次改进没跑成",
+      plan_scope_title: "允许修改范围",
+      plan_scope_whole_dir: "整个目录",
+      plan_allow_delete: "允许删除",
+      plan_checks_title: (n) => `将运行的自动检查（${n} 条）`,
+      plan_checks_none: "没有自动检查命令（仅靠人工验收）",
+      plan_check_kind: { metric: "指标", guard: "Guard", verify: "验证" },
+      plan_metric_max: "越大越好",
+      plan_metric_min: "越小越好",
+      plan_metric_delta: (d) => (Number(d) > 0 ? `改善门槛 ≥ ${d}` : "改善门槛 > 0"),
+      plan_view_cmd: "看命令",
+      plan_expand_all_cmds: "展开全部命令",
+      plan_collapse_all_cmds: "收起全部命令",
+      plan_more_details: "原方案范围、检查与说明",
+      plan_goal_label: "目标",
+      plan_license_label: "许可证结论",
+      plan_stop_label: "STOP 条件",
+      plan_files_label: "计划文件",
       plan_manual: "人工验收", plan_prohibitions: "禁止事项", plan_source_patrol: "来自巡逻", plan_source_cand: "来自候选",
+      imp_title: "改进结果",
+      imp_changes: "改了哪些文件",
+      imp_lines: (n) => `共改 ${n} 行`,
+      imp_file_kind: { A: "新增", M: "修改", D: "删除" },
+      imp_rounds_title: "各轮取舍",
+      imp_col_round: "轮次", imp_col_metric: "指标", imp_col_decision: "保留/回退", imp_col_reason: "原因",
+      imp_round_base: "基线",
+      imp_round_n: (n) => `第 ${n} 轮`,
+      imp_kept: "保留", imp_reverted: "回退", imp_fork_tag: "切分支重试",
+      imp_early_stop: "提前收手：",
+      imp_verify_title: "自动验证",
+      imp_verify_pass: "通过", imp_verify_fail: "失败", imp_verify_manual: "无自动验证，需人工验收", imp_verify_pending: "待验证",
+      imp_review_title: "交叉审查",
+      imp_review_verdict: { pass: "通过", rework: "需返工", reject: "否决", pending: "待审查" },
+      imp_review_none: "没有提出问题",
+      imp_sev: { high: "高", medium: "中", low: "低" },
+      imp_manual_title: "人工验收",
+      imp_open_evidence: "打开证据",
+      imp_evidence_title: "改进证据",
+      imp_tech_details: "技术细节",
+      imp_raw_data: "高级：原始数据",
+      imp_worktree: "工作树路径",
+      imp_worktree_cleaned: "工作树已清理",
+      imp_branch: "改进分支",
+      imp_adopted_branch: "合入分支",
+      imp_commit: "最终提交",
+      imp_calls_stat: (c, s) => `${c} 次调用 · 耗时 ${s} 秒`,
+      imp_tamper_title: "安全警报：检测到异常改动",
       rail_profile: "项目画像", rail_lang: "语言分布", rail_risks: "许可证与维护警示", rail_files: "原始记录文件",
       f_files: "文本文件", f_lines: "代码行数", f_license: "项目许可", f_git: "Git 基线", f_dirty: "工作区",
       dirty_yes: "有未提交改动", dirty_no: "干净", dirty_unk: "未知",
@@ -114,8 +179,73 @@
       plan_stale_unapprovable: "This plan is stale and cannot currently be approved; repair or regenerate it.",
       plan_rejected_note: "Plan rejected",
       plan_status: { pending: "Pending", draft: "Pending", approved: "Approved", rejected: "Rejected", stale: "Stale" },
-      approve_cmd: "Approve", reapprove_cmd: "Re-approve", reject_cmd: "Reject",
+      plan_flow: { pending: "Pending", approved: "Approved", improving: "Improving", accept: "Review", adopted: "Adopted" },
+      plan_stage: { pending: "Pending", approved: "Approved", running: "Improving", partial: "Paused · Resumable", done: "Ready to Accept", adopted: "Adopted", adopted_dirty: "Adopted · Cleanup", rejected: "Rejected", stale: "Stale", failed: "Failed", discarded: "Discarded" },
+      plan_next_kicker: "Next Step",
+      approve_cmd: "Approve Plan", reapprove_cmd: "Re-approve", reject_cmd: "Reject Plan",
+      plan_approve_hint: "Approving lets these check commands run in an isolated worktree",
+      plan_improve_btn: "Start Improve",
+      plan_improve_hint: "Edits happen in an isolated worktree; your branch stays untouched",
+      plan_improve_no_git: "No Git baseline commit yet. Run git init and make a commit, then regenerate the plan.",
+      plan_improve_blocked: "Improve is currently paused; resolve the alert above first.",
+      plan_improving_hint: "Running edits and checks in an isolated worktree; results refresh automatically.",
+      plan_resume_btn: "Resume Improve",
+      plan_adopt_btn: "Adopt & Merge",
+      plan_adopt_hint: "Fast-forward merge only, no push. Keep your working tree clean first.",
+      plan_adopt_stale_hint: "Main branch moved; terminal will guide you to replan on the latest HEAD.",
+      plan_discard_btn: "Discard & Clean",
+      plan_clean_btn: "Clean Worktree (keeps merged code)",
+      plan_merged_to: (b) => (b ? `Merged into ${b} ✓` : "Merged ✓"),
+      plan_cleaned_note: "Isolated worktree and temp branch cleaned; merged code stays on your branch.",
+      plan_uncleaned_note: "Merged into your branch. You can safely clean up the temp worktree.",
+      plan_discarded_note: "Discarded changes and cleaned worktree; review evidence is preserved.",
+      plan_failed_label: "Improvement failed",
+      plan_scope_title: "Allowed Scope",
+      plan_scope_whole_dir: "whole dir",
+      plan_allow_delete: "May Delete",
+      plan_checks_title: (n) => `Automatic Checks (${n})`,
+      plan_checks_none: "No automatic checks (manual acceptance only)",
+      plan_check_kind: { metric: "Metric", guard: "Guard", verify: "Verify" },
+      plan_metric_max: "Higher is better",
+      plan_metric_min: "Lower is better",
+      plan_metric_delta: (d) => (Number(d) > 0 ? `Min gain ≥ ${d}` : "Min gain > 0"),
+      plan_view_cmd: "Command",
+      plan_expand_all_cmds: "Show all commands",
+      plan_collapse_all_cmds: "Hide all commands",
+      plan_more_details: "Plan Scope, Checks & Details",
+      plan_goal_label: "Goal",
+      plan_license_label: "License Note",
+      plan_stop_label: "STOP Conditions",
+      plan_files_label: "Target Files",
       plan_manual: "Manual Acceptance", plan_prohibitions: "Prohibitions", plan_source_patrol: "From Patrol", plan_source_cand: "From Candidate",
+      imp_title: "Improvement Result",
+      imp_changes: "Changed Files",
+      imp_lines: (n) => `${n} lines changed`,
+      imp_file_kind: { A: "Added", M: "Modified", D: "Deleted" },
+      imp_rounds_title: "Experiment Rounds",
+      imp_col_round: "Round", imp_col_metric: "Metric", imp_col_decision: "Decision", imp_col_reason: "Reason",
+      imp_round_base: "Baseline",
+      imp_round_n: (n) => `#${n}`,
+      imp_kept: "Kept", imp_reverted: "Reverted", imp_fork_tag: "Forked",
+      imp_early_stop: "Early stop: ",
+      imp_verify_title: "Verification",
+      imp_verify_pass: "Passed", imp_verify_fail: "Failed", imp_verify_manual: "Manual acceptance only", imp_verify_pending: "Pending",
+      imp_review_title: "Cross-Review",
+      imp_review_verdict: { pass: "Pass", rework: "Needs Rework", reject: "Rejected", pending: "Pending" },
+      imp_review_none: "No issues raised",
+      imp_sev: { high: "High", medium: "Med", low: "Low" },
+      imp_manual_title: "Manual Acceptance",
+      imp_open_evidence: "Open Evidence",
+      imp_evidence_title: "Improvement Evidence",
+      imp_tech_details: "Technical Details",
+      imp_raw_data: "Advanced: Raw Data",
+      imp_worktree: "Worktree Path",
+      imp_worktree_cleaned: "Worktree cleaned",
+      imp_branch: "Branch",
+      imp_adopted_branch: "Merged Into",
+      imp_commit: "Final Commit",
+      imp_calls_stat: (c, s) => `${c} calls · ${s}s`,
+      imp_tamper_title: "Safety Alert: Unexpected Changes",
       rail_profile: "Project Profile", rail_lang: "Languages", rail_risks: "License & Upkeep Alerts", rail_files: "Raw Files",
       f_files: "Text files", f_lines: "Lines", f_license: "License", f_git: "Git HEAD", f_dirty: "Worktree",
       dirty_yes: "Dirty", dirty_no: "Clean", dirty_unk: "Unknown",
@@ -209,10 +339,20 @@
   const mdhm = (s) => (s || "").replace("T", " ").slice(5, 16);
   const hms = (s) => (s || "").replace("T", " ").slice(11, 19);
 
-  // ---------- 安全 Markdown 渲染（先全量 esc、限长、外链仅放行已核实白名单） ----------
+  // ---------- 安全 Markdown 渲染（先全量 esc、限长、保护反斜杠转义、外链仅放行已核实白名单） ----------
   function inline(s, allowUrls) {
     const codes = [];
-    let t = esc(s).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+    const lits = [];
+    // 在 esc() 之后按从左到右单遍处理行内代码与 CommonMark 反斜杠转义（含已转义为 &lt;/&gt; 的 \< \>）
+    let t = esc(s).replace(/[\u0000\u0001]/g, "")
+      .replace(/`([^`]+)`|\\(&lt;|&gt;|[\\|\[\]*_~#`])/g, (_, code, lit) => {
+        if (code !== undefined) {
+          codes.push(code);
+          return `\u0000${codes.length - 1}\u0000`;
+        }
+        lits.push(lit);
+        return `\u0001${lits.length - 1}\u0001`;
+      });
     t = t.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
       .replace(/\[([^\]]+)\]\((?:&lt;)?([^)\s<>]+?)(?:&gt;)?\)/g, (_, txt, rawUrl) => {
         const u = rawUrl.replace(/&amp;/g, "&");
@@ -221,7 +361,37 @@
         }
         return `<span class="unverified-link">${txt}</span>`;
       });
-    return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+    return t
+      .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`)
+      .replace(/\u0001(\d+)\u0001/g, (_, i) => lits[i]);
+  }
+
+  function splitTableRow(line) {
+    let s = line.trim();
+    if (s.startsWith("|")) s = s.slice(1);
+    if (s.endsWith("|")) {
+      let bs = 0;
+      for (let j = s.length - 2; j >= 0 && s[j] === "\\"; j--) bs++;
+      if (bs % 2 === 0) s = s.slice(0, -1);
+    }
+    const cells = [];
+    let cur = "";
+    for (let j = 0; j < s.length; j++) {
+      const ch = s[j];
+      if (ch === "\\" && j + 1 < s.length) {
+        cur += ch + s[j + 1];
+        j++;
+        continue;
+      }
+      if (ch === "|") {
+        cells.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    cells.push(cur.trim());
+    return cells;
   }
 
   function md(src, allowUrls) {
@@ -256,9 +426,8 @@
       }
       if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
         flush();
-        const row = (x) => x.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-        const head = row(l); i += 2; const rows = [];
-        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(row(lines[i])); i++; }
+        const head = splitTableRow(l); i += 2; const rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(splitTableRow(lines[i])); i++; }
         out.push(`<table><thead><tr>${head.map((c) => `<th>${inline(c, allowUrls)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c, allowUrls)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
         continue;
       }
@@ -359,7 +528,7 @@
     const btn = disabled
       ? `<button class="${btnCls}" disabled${opt.tip ? ` title="${esc(opt.tip)}"` : ""}>${esc(label || T("copy"))}</button>`
       : `<button class="${btnCls}" data-act="copy" data-copy="${esc(cmd)}">${esc(label || T("copy"))}</button>`;
-    return `<div class="cmd-row"><code>${esc(cmd)}</code>${tag}${btn}${opt.extra || ""}</div>`;
+    return `<div class="cmd-row"><code title="${esc(cmd)}">${esc(cmd)}</code>${tag}${btn}${opt.extra || ""}</div>`;
   }
 
   function canRunActions(v) {
@@ -397,9 +566,10 @@
     if (v.simulated) {
       out.push(`<div class="banner info"><div class="banner-icon">i</div><div class="banner-body"><b>${esc(T("sim_title"))}</b><p>${esc(T("sim_body"))}</p></div></div>`);
     }
-    // M4：严格区分“可审批方案”与“已失效需修复（不可直接批准）方案”
-    const approvablePlans = (v.plans || []).filter((p) => (p.status === "pending" || p.status === "draft" || p.status === "stale") && !!p.approve_cmd);
-    const brokenPlans = (v.plans || []).filter((p) => p.status === "stale" && !p.approve_cmd);
+    // M4：严格区分“可审批方案”与“已失效需修复（不可直接批准）方案”，已有改进记录的方案不重复提醒审批
+    const impByPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
+    const approvablePlans = (v.plans || []).filter((p) => !impByPlan.has(p.id) && (p.status === "pending" || p.status === "draft" || p.status === "stale") && !!p.approve_cmd);
+    const brokenPlans = (v.plans || []).filter((p) => !impByPlan.has(p.id) && p.status === "stale" && !p.approve_cmd);
     if (approvablePlans.length) {
       out.push(`<div class="banner warn"><div class="banner-icon">P</div><div class="banner-body"><b>${esc(T("pending_plans_title"))}（${approvablePlans.length}）</b><p>${esc(T("pending_plans_tip"))}</p></div></div>`);
     }
@@ -652,56 +822,463 @@
     return banners.join("") + meta + pcHtml + body + readmeNote;
   }
 
+  function isScopeDir(entry) {
+    const norm = String(entry ?? "").trim().replace(/\\/g, "/");
+    if (!norm) return false;
+    if (norm === "." || norm.endsWith("/")) return true;
+    const base = norm.split("/").pop() || "";
+    return !base.includes(".");
+  }
+
+  function adoptedBranch(imp) {
+    if (!imp) return "";
+    if (typeof imp.adopted_branch === "string" && imp.adopted_branch.trim()) return imp.adopted_branch.trim();
+    const m = String(imp.summary || "").match(/已快进合并到\s+([^，。\s（(]+)/);
+    return m ? m[1] : "";
+  }
+
+  function mapSeverity(raw) {
+    const k = String(raw || "").toLowerCase().trim();
+    if (k === "critical" || k === "blocker" || k === "major" || k === "high" || raw === "严重") {
+      return { cls: "bad", label: TM("imp_sev", "high") };
+    }
+    if (k === "medium" || k === "med") return { cls: "warn", label: TM("imp_sev", "medium") };
+    return { cls: "info", label: TM("imp_sev", "low") };
+  }
+
+  function mapVerification(raw) {
+    const s = String(raw || "").trim();
+    if (s === "通过") return { cls: "ok", label: T("imp_verify_pass") };
+    if (s === "失败") return { cls: "bad", label: T("imp_verify_fail") };
+    if (s.startsWith("无自动验证")) return { cls: "warn", label: T("imp_verify_manual") };
+    if (!s || s === "待验证") return { cls: "", label: T("imp_verify_pending") };
+    return { cls: "", label: s };
+  }
+
+  function planStageInfo(p, imp) {
+    const keys = ["pending", "approved", "improving", "accept", "adopted"];
+    const states = keys.map((k) => ({ key: k, state: "todo", tone: "" }));
+    let chipCls = "warn";
+    let chipLabel = TM("plan_stage", "pending");
+    let terminal = null;
+
+    if (imp) {
+      const st = imp.status;
+      if (st === "adopted") {
+        for (let i = 0; i < 4; i++) states[i].state = "done";
+        states[4].state = "current";
+        states[4].tone = "ok";
+        chipCls = "ok";
+        chipLabel = TM("plan_stage", imp.worktree_cleaned ? "adopted" : "adopted_dirty");
+      } else if (st === "done") {
+        for (let i = 0; i < 3; i++) states[i].state = "done";
+        states[3].state = "current";
+        chipCls = "info";
+        chipLabel = TM("plan_stage", "done");
+      } else if (st === "running") {
+        states[0].state = "done";
+        states[1].state = "done";
+        states[2].state = "current";
+        chipCls = "info";
+        chipLabel = TM("plan_stage", "running");
+      } else if (st === "partial") {
+        states[0].state = "done";
+        states[1].state = "done";
+        states[2].state = "current";
+        states[2].tone = "warn";
+        chipCls = "warn";
+        chipLabel = TM("plan_stage", "partial");
+      } else if (st === "failed") {
+        states[0].state = "done";
+        states[1].state = "done";
+        states[2].state = "stopped";
+        states[2].tone = "bad";
+        chipCls = "bad";
+        chipLabel = TM("plan_stage", "failed");
+        terminal = { cls: "bad", icon: "✕", label: TM("plan_stage", "failed") };
+      } else if (st === "discarded") {
+        states[0].state = "done";
+        states[1].state = "done";
+        chipCls = "";
+        chipLabel = TM("plan_stage", "discarded");
+        terminal = { cls: "warn", icon: "–", label: TM("plan_stage", "discarded") };
+      } else {
+        states[0].state = "done";
+        states[1].state = "done";
+        states[2].state = "current";
+        chipCls = "info";
+        chipLabel = String(st || TM("plan_stage", "running"));
+      }
+    } else if (p.status === "approved") {
+      states[0].state = "done";
+      states[1].state = "current";
+      chipCls = "ok";
+      chipLabel = TM("plan_stage", "approved");
+    } else if (p.status === "rejected") {
+      states[0].state = "stopped";
+      states[0].tone = "bad";
+      chipCls = "bad";
+      chipLabel = TM("plan_stage", "rejected");
+      terminal = { cls: "bad", icon: "✕", label: TM("plan_stage", "rejected") };
+    } else if (p.status === "stale") {
+      if (p.raw_status === "approved") {
+        states[0].state = "done";
+        states[1].state = "stopped";
+        states[1].tone = "bad";
+      } else {
+        states[0].state = "stopped";
+        states[0].tone = "bad";
+      }
+      chipCls = "bad";
+      chipLabel = TM("plan_stage", "stale");
+      terminal = { cls: "bad", icon: "!", label: TM("plan_stage", "stale") };
+    } else {
+      states[0].state = "current";
+      chipCls = "warn";
+      chipLabel = TM("plan_stage", "pending");
+    }
+    return { states, chipCls, chipLabel, terminal };
+  }
+
+  function renderPlanFlow(info) {
+    const stepsHtml = info.states.map((s, idx) => {
+      const cls = `pf-step is-${s.state}${s.tone ? ` tone-${s.tone}` : ""}`;
+      const mark = s.state === "done" ? "✓"
+        : s.state === "current" ? (s.tone === "ok" ? "✓" : "●")
+        : s.state === "stopped" ? "✕" : String(idx + 1);
+      const curAttr = s.state === "current" ? ' aria-current="step"' : "";
+      const arrow = idx > 0 ? '<span class="pf-arrow" aria-hidden="true">→</span>' : "";
+      return `${arrow}<span class="${cls}"${curAttr}><i class="pf-mark" aria-hidden="true">${mark}</i><span>${esc(TM("plan_flow", s.key))}</span></span>`;
+    }).join("");
+    const termHtml = info.terminal
+      ? `<span class="chip ${info.terminal.cls} strong pf-term">${esc(info.terminal.icon)} ${esc(info.terminal.label)}</span>`
+      : "";
+    return `<div class="plan-flow" role="list">${stepsHtml}${termHtml}</div>`;
+  }
+
+  function renderPlanNextStep(v, p, imp) {
+    const kicker = `<div class="plan-next-kicker">${esc(T("plan_next_kicker"))}</div>`;
+    if (!imp) {
+      if (p.status === "pending" || p.status === "draft" || p.status === "stale") {
+        if (canRunActions(v) && p.approve_cmd) {
+          const lbl = p.status === "stale" ? T("reapprove_cmd") : T("approve_cmd");
+          return `<div class="plan-next tone-warn">${kicker}${cmdRow(p.approve_cmd, lbl, { primary: true })}<p class="plan-next-hint">${esc(T("plan_approve_hint"))}</p></div>`;
+        }
+        return "";
+      }
+      if (p.status === "approved") {
+        if (p.improve_cmd) {
+          return `<div class="plan-next tone-accent">${kicker}${cmdRow(p.improve_cmd, T("plan_improve_btn"), { primary: true })}<p class="plan-next-hint">${esc(T("plan_improve_hint"))}</p></div>`;
+        }
+        const why = !p.baseline_head ? T("plan_improve_no_git") : T("plan_improve_blocked");
+        return `<div class="plan-next tone-muted">${kicker}<p class="plan-next-hint">${esc(why)}</p></div>`;
+      }
+      return "";
+    }
+
+    const st = imp.status;
+    if (st === "running") {
+      return `<div class="plan-next tone-accent">${kicker}<p class="plan-next-status"><i class="dot st-running"></i>${esc(T("plan_improving_hint"))}</p></div>`;
+    }
+    if (st === "partial") {
+      const resumeRow = imp.resume_cmd ? cmdRow(imp.resume_cmd, T("plan_resume_btn"), { primary: true }) : "";
+      const discardRow = imp.discard_cmd ? cmdRow(imp.discard_cmd, imp.discard_label || T("plan_discard_btn")) : "";
+      if (!resumeRow && !discardRow) return "";
+      return `<div class="plan-next tone-warn">${kicker}${resumeRow}${discardRow}</div>`;
+    }
+    if (st === "done") {
+      const adoptRow = imp.adopt_cmd ? cmdRow(imp.adopt_cmd, T("plan_adopt_btn"), { primary: true }) : "";
+      const hint = adoptRow ? `<p class="plan-next-hint">${esc(T("plan_adopt_hint"))}</p>` : "";
+      const staleHint = p.status === "stale" ? `<p class="plan-next-hint warn-txt">${esc(T("plan_adopt_stale_hint"))}</p>` : "";
+      const discardRow = imp.discard_cmd ? cmdRow(imp.discard_cmd, T("plan_discard_btn")) : "";
+      return `<div class="plan-next tone-ok">${kicker}${adoptRow}${hint}${staleHint}${discardRow}</div>`;
+    }
+    if (st === "adopted") {
+      const mergedLine = `<div class="plan-merged-ok">${esc(T("plan_merged_to", adoptedBranch(imp)))}</div>`;
+      if (!imp.worktree_cleaned && imp.discard_cmd) {
+        const cleanRow = cmdRow(imp.discard_cmd, imp.discard_label || T("plan_clean_btn"));
+        return `<div class="plan-next tone-ok">${kicker}${mergedLine}<p class="plan-next-hint">${esc(T("plan_uncleaned_note"))}</p>${cleanRow}</div>`;
+      }
+      return `<div class="plan-next tone-ok">${mergedLine}<p class="plan-next-hint">${esc(T("plan_cleaned_note"))}</p></div>`;
+    }
+    if (st === "failed") {
+      const reason = imp.summary || T("plan_failed_label");
+      const discardRow = imp.discard_cmd ? cmdRow(imp.discard_cmd, imp.discard_label || T("plan_discard_btn")) : "";
+      return `<div class="plan-next tone-bad">${kicker}<p class="plan-next-fail">${esc(reason)}</p>${discardRow}</div>`;
+    }
+    if (st === "discarded") {
+      return `<div class="plan-next tone-muted"><p class="plan-next-hint">${esc(T("plan_discarded_note"))}</p></div>`;
+    }
+    return "";
+  }
+
+  function renderPlanScopeAndChecks(p) {
+    const scopeList = Array.isArray(p.allowed_scope) ? p.allowed_scope : [];
+    const delList = Array.isArray(p.allow_delete) ? p.allow_delete : [];
+    const scopeHtml = scopeList.length ? `<div class="plan-subblock">
+      <div class="plan-subhead"><span>${esc(T("plan_scope_title"))}</span><small class="muted">${scopeList.length}</small></div>
+      <div class="chips">${scopeList.map((s) => (isScopeDir(s)
+        ? `<span class="chip warn strong mono">${esc(s)}<em class="scope-dir-tag">${esc(T("plan_scope_whole_dir"))}</em></span>`
+        : `<span class="chip mono">${esc(s)}</span>`)).join("")}</div>
+      ${delList.length ? `<div class="scope-delete"><span class="chip bad strong">${esc(T("plan_allow_delete"))}</span>${delList.map((f) => `<span class="chip bad mono">${esc(f)}</span>`).join("")}</div>` : ""}
+    </div>` : (delList.length ? `<div class="plan-subblock"><div class="scope-delete"><span class="chip bad strong">${esc(T("plan_allow_delete"))}</span>${delList.map((f) => `<span class="chip bad mono">${esc(f)}</span>`).join("")}</div></div>` : "");
+
+    const notes = (p.command_notes && typeof p.command_notes === "object") ? p.command_notes : {};
+    const items = [];
+    const metric = (p.metric && typeof p.metric === "object") ? p.metric : {};
+    if (metric.command) {
+      const dirLbl = metric.direction === "min" ? T("plan_metric_min") : T("plan_metric_max");
+      const deltaLbl = T("plan_metric_delta", metric.min_delta ?? 0);
+      items.push({
+        kind: "metric",
+        cmd: String(metric.command),
+        note: typeof notes.metric === "string" ? notes.metric.trim() : "",
+        meta: `<span class="chip info">${esc(dirLbl)}</span><span class="chip mono">${esc(deltaLbl)}</span>`,
+      });
+    }
+    const guards = Array.isArray(metric.guards) ? metric.guards : [];
+    const gNotes = Array.isArray(notes.guards) ? notes.guards : [];
+    guards.forEach((cmd, idx) => {
+      items.push({
+        kind: "guard",
+        cmd: String(cmd),
+        note: typeof gNotes[idx] === "string" ? gNotes[idx].trim() : "",
+        meta: "",
+      });
+    });
+    const verifies = Array.isArray(p.verify_commands) ? p.verify_commands : [];
+    const vNotes = Array.isArray(notes.verify_commands) ? notes.verify_commands : [];
+    verifies.forEach((cmd, idx) => {
+      items.push({
+        kind: "verify",
+        cmd: String(cmd),
+        note: typeof vNotes[idx] === "string" ? vNotes[idx].trim() : "",
+        meta: "",
+      });
+    });
+
+    const foldedCount = items.filter((it) => !!it.note).length;
+    const toggleAllBtn = foldedCount >= 2
+      ? `<button type="button" class="btn btn-xs" data-act="toggle-cmds">${esc(T("plan_expand_all_cmds"))}</button>`
+      : "";
+    const checkRows = items.map((it) => {
+      const kindCls = it.kind === "metric" ? "indigo" : it.kind === "guard" ? "warn" : "";
+      const kindChip = `<span class="chip ${kindCls}">${esc(TM("plan_check_kind", it.kind))}</span>`;
+      if (it.note) {
+        return `<details class="check-item">
+          <summary class="check-row">${kindChip}<span class="check-note">${esc(it.note)}</span>${it.meta}<span class="check-toggle">${esc(T("plan_view_cmd"))}</span></summary>
+          <pre class="check-cmd"><code>${esc(it.cmd)}</code></pre>
+        </details>`;
+      }
+      return `<div class="check-item expanded">
+        <div class="check-row">${kindChip}${it.meta}</div>
+        <pre class="check-cmd"><code>${esc(it.cmd)}</code></pre>
+      </div>`;
+    }).join("");
+
+    const checksHtml = `<div class="plan-subblock plan-checks">
+      <div class="plan-subhead"><span>${esc(items.length ? T("plan_checks_title", items.length) : T("plan_checks_none"))}</span>${toggleAllBtn}</div>
+      ${checkRows ? `<div class="check-list">${checkRows}</div>` : ""}
+    </div>`;
+
+    return scopeHtml + checksHtml;
+  }
+
+  function renderPlanContext(p, showManual) {
+    const showTri = p.problem || p.expected_gain || p.cost;
+    const manualList = showManual && Array.isArray(p.manual_acceptance) ? p.manual_acceptance : [];
+    const filesDiff = Array.isArray(p.files) && p.files.length && JSON.stringify(p.files) !== JSON.stringify(p.allowed_scope || []);
+    return `
+      ${p.goal ? `<p><b>${esc(T("plan_goal_label"))}：</b>${esc(p.goal)}</p>` : ""}
+      ${showTri ? `<div class="tri-grid">
+        <div class="tri-box q-prob"><div class="k">${esc(T("q_prob"))}</div><div class="v">${esc(p.problem || "—")}</div></div>
+        <div class="tri-box q-gain"><div class="k">${esc(T("q_gain"))}</div><div class="v">${esc(p.expected_gain || "—")}</div></div>
+        <div class="tri-box q-cost"><div class="k">${esc(T("q_cost"))}</div><div class="v">${esc(p.cost || "—")}</div></div>
+      </div>` : ""}
+      ${p.license_conclusion ? `<p><b>${esc(T("plan_license_label"))}：</b>${esc(p.license_conclusion)}</p>` : ""}
+      ${filesDiff ? `<div class="chips"><span class="muted" style="font-size:12px">${esc(T("plan_files_label"))}：</span>${p.files.map((f) => `<span class="chip mono">${esc(f)}</span>`).join("")}</div>` : ""}
+      ${(p.refs || []).length ? `<div class="refs-strip">${p.refs.map(renderRefPill).join("")}</div>` : ""}
+      ${manualList.length ? `<div class="plan-subblock"><div class="plan-subhead"><span>${esc(T("plan_manual"))}</span></div><ul class="plain-list">${manualList.slice(0, 3).map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>` : ""}
+      ${(p.prohibitions || []).length ? `<p><b>${esc(T("plan_prohibitions"))}：</b>${esc(p.prohibitions.join("；"))}</p>` : ""}
+      ${(p.stop_conditions || []).length ? `<p><b>${esc(T("plan_stop_label"))}：</b>${esc(p.stop_conditions.join("；"))}</p>` : ""}
+    `;
+  }
+
+  function renderImprovementSection(p, imp, stageInfo) {
+    const evBtn = imp.evidence_file
+      ? `<button class="btn" data-act="file" data-path="${esc(imp.evidence_file)}" data-title="${esc(`${p.id} · ${T("imp_evidence_title")}`)}">${esc(T("imp_open_evidence"))}</button>`
+      : "";
+    const tamperBanner = imp.tamper_warning
+      ? `<div class="banner bad" style="margin-top:0"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(T("imp_tamper_title"))}</b><p>${esc(imp.summary || "")}</p></div></div>`
+      : "";
+
+    // 改动文件与总行数
+    const scope = (imp.scope && typeof imp.scope === "object") ? imp.scope : {};
+    let changesHtml = "";
+    if (scope.files && typeof scope.files === "object" && !Array.isArray(scope.files)) {
+      const entries = Object.entries(scope.files);
+      if (entries.length) {
+        const chips = entries.map(([fp, kind]) => {
+          const kCls = kind === "A" ? "ok" : kind === "D" ? "bad" : "info";
+          const kLbl = TM("imp_file_kind", kind) || kind;
+          return `<span class="chip mono"><em class="diff-k ${kCls}">${esc(kLbl)}</em>${esc(fp)}</span>`;
+        }).join("");
+        const linesBadge = typeof scope.lines === "number" ? `<span class="chip mono">${esc(T("imp_lines", scope.lines))}</span>` : "";
+        changesHtml = `<div class="imp-row"><span class="imp-lbl">${esc(T("imp_changes"))}</span><div class="chips">${chips}${linesBadge}</div></div>`;
+      }
+    } else if (Array.isArray(scope.files) && scope.files.length) {
+      const linesBadge = typeof scope.lines === "number" ? `<span class="chip mono">${esc(T("imp_lines", scope.lines))}</span>` : "";
+      changesHtml = `<div class="imp-row"><span class="imp-lbl">${esc(T("imp_changes"))}</span><div class="chips">${scope.files.map((fp) => `<span class="chip mono">${esc(fp)}</span>`).join("")}${linesBadge}</div></div>`;
+    } else if (scope.ok === false && scope.reason) {
+      changesHtml = `<div class="imp-row"><span class="imp-lbl">${esc(T("imp_changes"))}</span><span class="chip bad">${esc(scope.reason)}</span></div>`;
+    }
+
+    // 各轮取舍表（有指标时）
+    const rounds = Array.isArray(imp.rounds) ? imp.rounds : [];
+    const hasMetricRounds = !!(p.metric && p.metric.command) || rounds.some((r) => r && (r.metric != null || r.round === 0));
+    let roundsHtml = "";
+    if (hasMetricRounds && rounds.length) {
+      const bodyRows = rounds.map((r) => {
+        const isBase = r.round === 0;
+        const rLbl = isBase ? T("imp_round_base") : T("imp_round_n", r.round);
+        const metricVal = r.metric != null ? String(r.metric) : "—";
+        const decChip = isBase
+          ? `<span class="chip">${esc(T("imp_round_base"))}</span>`
+          : r.kept
+            ? `<span class="chip ok">${esc(T("imp_kept"))}</span>`
+            : `<span class="chip warn">${esc(T("imp_reverted"))}</span>`;
+        const forkTag = r.fork ? ` <span class="chip indigo">${esc(T("imp_fork_tag"))}</span>` : "";
+        return `<tr>
+          <td class="mono">${esc(rLbl)}</td>
+          <td class="mono">${esc(metricVal)}</td>
+          <td>${decChip}</td>
+          <td>${esc(r.reason || "—")}${forkTag}</td>
+        </tr>`;
+      }).join("");
+      const earlyStop = imp.early_stop_reason || (rounds.find((r) => r && r.early_stop) || {}).early_stop || "";
+      roundsHtml = `<div class="imp-sub">
+        <div class="imp-lbl">${esc(T("imp_rounds_title"))}</div>
+        <div class="table-wrap"><table class="rounds-table">
+          <thead><tr><th>${esc(T("imp_col_round"))}</th><th>${esc(T("imp_col_metric"))}</th><th>${esc(T("imp_col_decision"))}</th><th>${esc(T("imp_col_reason"))}</th></tr></thead>
+          <tbody>${bodyRows}</tbody>
+        </table></div>
+        ${earlyStop ? `<p class="early-stop-note">${esc(T("imp_early_stop"))}${esc(earlyStop)}</p>` : ""}
+      </div>`;
+    }
+
+    // 验证 + 交叉审查
+    const ver = mapVerification(imp.verification);
+    const rev = (imp.review && typeof imp.review === "object") ? imp.review : null;
+    const revKey = rev && rev.verdict ? String(rev.verdict) : "pending";
+    const revCls = revKey === "pass" ? "ok" : revKey === "rework" ? "warn" : revKey === "reject" ? "bad" : "";
+    const revLbl = TM("imp_review_verdict", revKey);
+    const issues = (rev && Array.isArray(rev.issues)) ? rev.issues : [];
+    const issuesHtml = rev
+      ? (issues.length
+        ? `<ul class="review-issues">${issues.map((it) => {
+          const sev = mapSeverity(it && it.severity);
+          return `<li><span class="chip ${sev.cls}">${esc(sev.label)}</span><span>${esc((it && it.message) || "")}</span></li>`;
+        }).join("")}</ul>`
+        : `<p class="muted" style="font-size:12.5px">${esc(T("imp_review_none"))}</p>`)
+      : "";
+
+    const verRevHtml = `<div class="imp-vr">
+      <div class="imp-vr-row">
+        <span class="imp-lbl">${esc(T("imp_verify_title"))}</span><span class="chip ${ver.cls} strong">${esc(ver.label)}</span>
+        <span class="imp-lbl" style="margin-left:10px">${esc(T("imp_review_title"))}</span><span class="chip ${revCls} strong">${esc(revLbl)}</span>
+      </div>
+      ${issuesHtml}
+    </div>`;
+
+    // 人工验收（最多 3 条）
+    const manualItems = (Array.isArray(imp.manual_acceptance) && imp.manual_acceptance.length ? imp.manual_acceptance : (p.manual_acceptance || [])).slice(0, 3);
+    const manualHtml = manualItems.length ? `<div class="imp-sub">
+      <div class="imp-lbl">${esc(T("imp_manual_title"))}</div>
+      <ul class="plain-list">${manualItems.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+    </div>` : "";
+
+    // 技术细节（仅未清理时显示工作树路径 + 高级：原始数据）
+    const techLines = [];
+    if (!imp.worktree_cleaned && imp.worktree) {
+      techLines.push(`<div class="tech-kv"><span>${esc(T("imp_worktree"))}</span><code class="mono">${esc(imp.worktree)}</code></div>`);
+    } else if (imp.worktree_cleaned) {
+      techLines.push(`<div class="tech-kv"><span>${esc(T("imp_worktree"))}</span><span class="muted">${esc(T("imp_worktree_cleaned"))}</span></div>`);
+    }
+    if (imp.adopted_branch) {
+      techLines.push(`<div class="tech-kv"><span>${esc(T("imp_adopted_branch"))}</span><code class="mono">${esc(imp.adopted_branch)}</code></div>`);
+    } else if (!imp.worktree_cleaned && imp.branch) {
+      techLines.push(`<div class="tech-kv"><span>${esc(T("imp_branch"))}</span><code class="mono">${esc(imp.branch)}</code></div>`);
+    }
+    if (imp.final_commit) {
+      techLines.push(`<div class="tech-kv"><span>${esc(T("imp_commit"))}</span><code class="mono">${esc(String(imp.final_commit).slice(0, 12))}</code></div>`);
+    }
+    if (Array.isArray(imp.calls) && imp.elapsed_seconds != null) {
+      techLines.push(`<div class="tech-kv"><span>${esc(T("imp_tech_details"))}</span><span class="muted mono">${esc(T("imp_calls_stat", imp.calls.length, imp.elapsed_seconds))}</span></div>`);
+    }
+    const techFold = `<details class="fold imp-tech">
+      <summary><span>${esc(T("imp_tech_details"))}</span></summary>
+      <div class="imp-tech-body">
+        ${techLines.join("")}
+        <details class="fold imp-raw">
+          <summary><span>${esc(T("imp_raw_data"))}</span></summary>
+          <pre class="doc-pre">${esc(JSON.stringify(imp, null, 2))}</pre>
+        </details>
+      </div>
+    </details>`;
+
+    return `<section class="imp-box">
+      <div class="imp-head">
+        <div class="chips"><strong class="imp-title">${esc(T("imp_title"))}</strong><span class="chip ${stageInfo.chipCls} strong">${esc(stageInfo.chipLabel)}</span></div>
+        ${evBtn}
+      </div>
+      ${tamperBanner}
+      ${imp.summary && !imp.tamper_warning ? `<p class="imp-summary">${esc(imp.summary)}</p>` : ""}
+      ${changesHtml}
+      ${roundsHtml}
+      ${verRevHtml}
+      ${manualHtml}
+      ${techFold}
+    </section>`;
+  }
+
   function renderPlansTab(v) {
     const plans = v.plans || [];
     if (!plans.length) {
       return `<div class="slot-empty"><h3>${esc(T("plan_empty_title"))}</h3><p>${esc(T("plan_empty_body"))}</p></div>`;
     }
+    const impByPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
     return `<div class="sec-title"><h2>${esc(T("plan_title"))}</h2><small>${plans.length} 份方案</small></div><div class="action-list">${plans.map((p) => {
-      const stCls = p.status === "approved" ? "ok" : p.status === "stale" || p.status === "rejected" ? "bad" : "warn";
+      const imp = impByPlan.get(p.id) || null;
+      const stageInfo = planStageInfo(p, imp);
       const srcChip = p.patrol_change_id
         ? `<span class="chip indigo mono">${esc(T("plan_source_patrol"))} ${esc(p.patrol_change_id)}</span>`
         : p.candidate_id ? `<span class="chip mono">${esc(T("plan_source_cand"))} ${esc(p.candidate_id)}</span>` : "";
       const timeChip = p.decided_at ? `<span class="chip">${esc(mdhm(p.decided_at))}</span>` : "";
-      const showTri = p.problem || p.expected_gain || p.cost;
-      const improvement = (v.improvements || []).find(row => row.plan_id === p.id);
       const staleHead = p.approve_cmd ? T("plan_stale") : T("plan_stale_unapprovable");
-      const approveRow = canRunActions(v) && p.approve_cmd && p.status !== "approved"
-        ? cmdRow(p.approve_cmd, p.status === "stale" ? T("reapprove_cmd") : T("approve_cmd"), { primary: p.status === "pending" || p.status === "draft" || p.status === "stale" })
+      const showStaleBanner = !imp && p.status === "stale";
+      const showRejectedBanner = !imp && p.status === "rejected";
+      const nextStepHtml = renderPlanNextStep(v, p, imp);
+      const impHtml = imp ? renderImprovementSection(p, imp, stageInfo) : "";
+      const scopeChecksHtml = renderPlanScopeAndChecks(p);
+      const contextHtml = renderPlanContext(p, !imp);
+      const planBodyHtml = (imp || p.status === "rejected")
+        ? `<details class="fold plan-more"><summary><span>${esc(T("plan_more_details"))}</span></summary><div class="plan-more-body">${scopeChecksHtml}${contextHtml}</div></details>`
+        : `${scopeChecksHtml}${contextHtml}`;
+      const rejectRow = (!imp && v.status !== "running" && p.reject_cmd && p.status !== "rejected")
+        ? `<div class="plan-reject-foot">${cmdRow(p.reject_cmd, T("reject_cmd"))}</div>`
         : "";
-      const rejectRow = v.status !== "running" && p.reject_cmd && p.status !== "rejected"
-        ? cmdRow(p.reject_cmd, T("reject_cmd"))
-        : "";
-      return `<article class="slot-card">
+
+      return `<article class="slot-card plan-card">
         <header>
-          <div><h3>${esc(p.id)} · ${esc(p.title)}</h3><div class="muted mono" style="font-size:11.5px">基线 ${esc(p.baseline_head || "无")}${p.content_digest ? ` · 指纹 ${esc(p.content_digest.slice(0, 12))}` : ""}</div></div>
-          <div class="chips"><span class="chip ${stCls} strong">${esc(TM("plan_status", p.status))}</span>${srcChip}${timeChip}${p.md_file ? `<button class="btn" data-act="file" data-path="${esc(p.md_file)}" data-title="${esc(p.id)}">${esc(T("view_plan_md"))}</button>` : ""}</div>
+          <div><h3>${esc(p.id)} · ${esc(p.title)}</h3><div class="muted mono" style="font-size:11.5px">基线 ${esc(p.baseline_head ? String(p.baseline_head).slice(0, 10) : "无")}${p.content_digest ? ` · 指纹 ${esc(p.content_digest.slice(0, 12))}` : ""}</div></div>
+          <div class="chips"><span class="chip ${stageInfo.chipCls} strong">${esc(stageInfo.chipLabel)}</span>${srcChip}${timeChip}${p.md_file ? `<button class="btn" data-act="file" data-path="${esc(p.md_file)}" data-title="${esc(p.id)}">${esc(T("view_plan_md"))}</button>` : ""}</div>
         </header>
-        ${p.status === "stale" ? `<div class="banner bad" style="margin-top:4px"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(staleHead)}</b>${p.stale_reason ? `<p>${esc(p.stale_reason)}</p>` : ""}</div></div>` : ""}
-        ${p.status === "rejected" ? `<div class="banner warn" style="margin-top:4px"><div class="banner-icon">✕</div><div class="banner-body"><b>${esc(T("plan_rejected_note"))}</b>${p.reject_reason ? `<p>${esc(p.reject_reason)}</p>` : ""}</div></div>` : ""}
-        ${p.goal ? `<p><b>目标：</b>${esc(p.goal)}</p>` : ""}
-        ${showTri ? `<div class="tri-grid">
-          <div class="tri-box q-prob"><div class="k">${esc(T("q_prob"))}</div><div class="v">${esc(p.problem || "—")}</div></div>
-          <div class="tri-box q-gain"><div class="k">${esc(T("q_gain"))}</div><div class="v">${esc(p.expected_gain || "—")}</div></div>
-          <div class="tri-box q-cost"><div class="k">${esc(T("q_cost"))}</div><div class="v">${esc(p.cost || "—")}</div></div>
-        </div>` : ""}
-        ${p.license_conclusion ? `<p><b>许可证结论：</b>${esc(p.license_conclusion)}</p>` : ""}
-        ${p.files.length ? `<div class="chips">${p.files.map((f) => `<span class="chip mono">${esc(f)}</span>`).join("")}</div>` : ""}
-        ${p.refs.length ? `<div class="refs-strip">${p.refs.map(renderRefPill).join("")}</div>` : ""}
-        ${(p.allow_delete || []).length ? `<p><b>允许删除</b> ${esc(p.allow_delete.join("、"))}</p>` : ""}
-        ${p.metric?.command ? `<p><b>指标</b></p><pre>${esc(p.metric.command)}</pre>` : ""}
-        ${(Array.isArray(p.metric?.guards) ? p.metric.guards : []).map(c => `<p><b>Guard</b></p><pre>${esc(c)}</pre>`).join("")}
-        ${p.verify_commands.map(c => `<p><b>验证命令</b></p><pre>${esc(c)}</pre>`).join("")}
-        ${(p.manual_acceptance || []).length ? `<p><b>${esc(T("plan_manual"))}：</b>${esc(p.manual_acceptance.join("；"))}</p>` : ""}
-        ${(p.prohibitions || []).length ? `<p><b>${esc(T("plan_prohibitions"))}：</b>${esc(p.prohibitions.join("；"))}</p>` : ""}
-        ${p.stop_conditions.length ? `<p><b>STOP 条件：</b>${esc(p.stop_conditions.join("；"))}</p>` : ""}
-        ${improvement ? `<section><h4>改进与交叉审查</h4><p>${esc(improvement.summary)}</p>
-          <p>工作树 <code>${esc(improvement.worktree)}</code></p>
-          <p>验证 ${esc(improvement.verification)}　审查 ${esc(improvement.review?.verdict || "待审查")}</p>
-          <details><summary>查看证据和进度</summary><pre>${esc(JSON.stringify(improvement, null, 2))}</pre></details>
-          ${["resume_cmd", "adopt_cmd", "discard_cmd"].map(k => improvement[k] ? `<pre>${esc(improvement[k])}</pre>` : "").join("")}
-        </section>` : ""}
-        ${approveRow}
+        ${renderPlanFlow(stageInfo)}
+        ${showStaleBanner ? `<div class="banner bad" style="margin-top:2px"><div class="banner-icon">!</div><div class="banner-body"><b>${esc(staleHead)}</b>${p.stale_reason ? `<p>${esc(p.stale_reason)}</p>` : ""}</div></div>` : ""}
+        ${showRejectedBanner ? `<div class="banner warn" style="margin-top:2px"><div class="banner-icon">✕</div><div class="banner-body"><b>${esc(T("plan_rejected_note"))}</b>${p.reject_reason ? `<p>${esc(p.reject_reason)}</p>` : ""}</div></div>` : ""}
+        ${nextStepHtml}
+        ${impHtml}
+        ${planBodyHtml}
         ${rejectRow}
       </article>`;
     }).join("")}</div>`;
@@ -1003,7 +1580,14 @@
     else if (act === "file") openDrawer({ title: a.dataset.title || a.dataset.path, sub: a.dataset.path, tabs: [{ id: "file", label: T("d_file"), path: a.dataset.path }] }, "file");
     else if (act === "dtab") { if (S.drawer) { S.drawer.active = a.dataset.id; renderDrawer(); } }
     else if (act === "close") closeDrawer();
-    else if (act === "copy") {
+    else if (act === "toggle-cmds") {
+      const box = a.closest(".plan-checks");
+      if (!box) return;
+      const items = $$("details.check-item", box);
+      const openAll = items.some((el) => !el.open);
+      items.forEach((el) => { el.open = openAll; });
+      a.textContent = openAll ? T("plan_collapse_all_cmds") : T("plan_expand_all_cmds");
+    } else if (act === "copy") {
       const txt = a.dataset.copy || "";
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => toast(T("copied")), () => toast(txt));
