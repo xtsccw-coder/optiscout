@@ -75,7 +75,7 @@
           "_by_id": {
             "project": {
               "queries": [
-                "python cli"
+                "python cli cache deduplication"
               ]
             },
             "C01": {
@@ -249,7 +249,7 @@
     ],
     "fixtures": {
       "github": {
-        "python cli": [
+        "python cli cache deduplication": [
           {
             "name": "示例命令行工具",
             "url": "https://github.com/example/cli-demo",

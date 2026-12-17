@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .budget import BudgetController, BudgetExceeded
-from .common import ID_RE, check_path, config, digest, read, save, write_lock
+from .common import ID_RE, check_path, config, digest, read, resolve_role, save, write_lock
 from .pipeline import Pipeline, RunOptions, new_run, now
 from .privacy import Sanitizer, redact, safe_data, valid_url
 from .records import extract_resume_options, list_runs, optional, report_is_ready
@@ -314,7 +314,8 @@ def _broad(search, state, p):
                            if provider != "pypi")
     if not any(q["target"] == "project" for q in queries):
         queries.extend(dict(provider=provider, target="project", query=hint)
-                       for hint in project_hints(p, search.cfg) for provider in search.cfg["providers"]
+                       for hint in project_hints(p, search.cfg, list(state["candidates"].values()))
+                       for provider in search.cfg["providers"]
                        if provider != "pypi")
     known = state["known_urls"] | set(state["tracked_refs"])
     changes, seen = [], set()
@@ -325,7 +326,7 @@ def _broad(search, state, p):
                 or (cid != "project" and cid not in candidates)):
             continue
         key = candidates[cid][0] if cid != "project" else "project"
-        for hit in search.query(provider, q["query"], cid):
+        for hit in search.query(provider, q["query"], cid, check_quality=True):
             if not _safe_ref(hit):
                 continue
             ref = dict(hit, status="verified", link_safe=True)
@@ -376,8 +377,8 @@ def _judge(pipe, pending, doc, checkpoint):
     answered = checkpoint.setdefault("answered", {})
     for i in range(0, len(pending), size):
         batch = pending[i:i + size]
-        role = pipe.cfg["roles"]["judge"]
-        key = digest([batch, role, pipe.cfg["backends"].get(role), pipe.args.offline, pipe.args.dry_run])
+        role_name, role_cfg = resolve_role(pipe.cfg, "patrol_judge")
+        key = digest([batch, role_name, role_cfg, pipe.args.offline, pipe.args.dry_run])
         if key not in answered:
             response = pipe.model("patrol_judge", dict(changes=batch))
             rows = response.get("decisions", response.get("changes", []))

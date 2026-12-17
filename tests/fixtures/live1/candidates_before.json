@@ -1,0 +1,247 @@
+{
+  "candidates": [
+    {
+      "id": "C01",
+      "category": "performance",
+      "title": "使用字典按原顺序去重，避免重复扫描列表",
+      "locations": [
+        "main.py:17",
+        "main.py:20",
+        "main.py:37"
+      ],
+      "evidence": "    for value in values:\n        if value not in result:\n            result.append(value)",
+      "impact": {
+        "level": "high",
+        "reason": "当输入元素全部不同时，当前去重需要约 n²/2 次比较。对于入口传入的整数，可使用 list(dict.fromkeys(values)) 保留首次出现顺序，将平均时间复杂度降至 O(n)。如果需要支持列表等不可哈希元素，应保留兼容处理。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "比较修改前后对 1000、10000、100000 个不同整数的去重耗时，并确认输出顺序和内容一致。",
+      "search_hints": [
+        "python dict.fromkeys preserve order deduplication",
+        "python list membership time complexity"
+      ],
+      "stable_key": "adf6c5106e4b99768d98dbf0ae971c4e9782f93b83eb85c2a5f6d30026c11f43",
+      "evidence_hash": "6cf43c3c9a6d4af0",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "C02",
+      "category": "correctness",
+      "title": "缓存命中后仍然重复计算平方",
+      "locations": [
+        "main.py:9",
+        "main.py:10",
+        "main.py:13"
+      ],
+      "evidence": "    if n in _cache:\n        _cache[n] = _cache.pop(n)\n    elif len(_cache) >= 32:\n        _cache.pop(next(iter(_cache)))\n    _cache[n] = n * n",
+      "impact": {
+        "level": "med",
+        "reason": "缓存命中后依然执行乘法，无法复用已有计算结果。建议使用 functools.lru_cache(maxsize=32) 替代手写缓存，或在命中并更新访问顺序后立即返回缓存值。当前命令行入口已经去重，实际收益主要来自其他重复调用场景。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "连续调用两次相同参数，确认只计算一次。写入 33 个不同参数后，确认缓存容量为 32，且淘汰最久未使用的元素。",
+      "search_hints": [
+        "python functools lru_cache maxsize",
+        "python lru_cache cache_info hits misses"
+      ],
+      "stable_key": "db5cc6323f8fa90a75569150a9b09e737a8dece03c8b5a735c7b9418d74f67c7",
+      "evidence_hash": "be5eb4e3640e64ed",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "C03",
+      "category": "correctness",
+      "title": "命令行静默丢弃负整数和无效参数",
+      "locations": [
+        "main.py:36"
+      ],
+      "evidence": "    nums = [int(s) for s in sys.argv[1:] if s.isdecimal()]",
+      "impact": {
+        "level": "med",
+        "reason": "输入 -3、+4 或 abc 时，这些参数都会被直接忽略，用户可能误以为所有参数都参与了计算。建议明确允许的输入范围，使用 argparse 的 type=int 或显式异常处理，并对不符合规则的参数给出提示。是否允许负数需要结合预期用途确认。"
+      },
+      "effort": "low",
+      "risk": "med",
+      "verify": "分别检查普通整数、负整数、带正号整数、非数字和空参数的输出及退出状态是否符合约定。",
+      "search_hints": [
+        "python argparse type int positional arguments",
+        "python str isdecimal signed integers"
+      ],
+      "stable_key": "23ada770304fd16d58ac209c03e9c4bb3d3cd804c3a769247828c38d60ac015b",
+      "evidence_hash": "8a9434e8cc42e06d",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "C04",
+      "category": "tests",
+      "title": "补充去重、缓存和重试的回归测试",
+      "locations": [
+        "main.py:8",
+        "main.py:17",
+        "main.py:25",
+        "pyproject.toml:5"
+      ],
+      "evidence": "def retry(fn):\n    for attempt in range(3):\n        try:\n            return fn()\n        except TimeoutError:\n            if attempt == 2:\n                raise\n            time.sleep(2 ** attempt)",
+      "impact": {
+        "level": "med",
+        "reason": "只读核对项目目录后未发现测试文件。建议覆盖去重顺序、空输入、缓存命中与淘汰、超时重试成功及最终失败。使用 unittest.mock.patch 替换 time.sleep，可以检查等待时间是否依次为 1 秒和 2 秒，同时避免测试实际等待。"
+      },
+      "effort": "med",
+      "risk": "low",
+      "verify": "python -m pytest -q",
+      "search_hints": [
+        "python pytest parametrization",
+        "unittest mock patch time sleep",
+        "python retry exponential backoff unit tests"
+      ],
+      "stable_key": "564e73e849badfeee0ab6e31f5add29ff095f131129b00f5b32a87560b67120c",
+      "evidence_hash": "e8ecf201feff805f",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "C05",
+      "category": "performance",
+      "title": "命令行入口去重后不再需要平方缓存",
+      "locations": [
+        "main.py:5",
+        "main.py:37"
+      ],
+      "evidence": "    print([cached_square(n) for n in unique(nums)])",
+      "impact": {
+        "level": "low",
+        "reason": "入口先去重，每个整数在单次执行中只会计算一次，因此初始为空的缓存不会命中，却仍需维护字典和淘汰顺序。若只优化当前命令行入口，可直接计算 n * n，将缓存函数保留给确实存在重复调用的场景。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "比较两种实现处理相同整数序列时的输出与耗时，确认原入口单次运行的缓存命中次数为零。",
+      "search_hints": [
+        "python memoization overhead trivial arithmetic",
+        "python cache hit rate profiling"
+      ],
+      "stable_key": "b449eabb6d196a0c885ae5fe31835fc1ab9722d2169052e762f31ab0598a3aa1",
+      "evidence_hash": "947c747e8a8b51c3",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "C06",
+      "category": "docs",
+      "title": "明确离线测试样例的预期行为和性能基线",
+      "locations": [
+        "main.py:1",
+        "main.py:25",
+        "main.py:36"
+      ],
+      "evidence": "\"\"\"用于离线测试，故意保留低效实现。\"\"\"",
+      "impact": {
+        "level": "low",
+        "reason": "源码明确说明低效实现是刻意保留的。建议记录哪些低效行为属于测试基线、允许的输入范围以及预期输出，避免后续优化破坏样例用途。本次仅只读核对了 main.py 和 pyproject.toml，修改文件为无，未联网、未执行项目或测试。性能收益尚未实测，是否应保留原有低效实现仍需结合样例用途判断。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "manual",
+      "search_hints": [
+        "python performance regression benchmark baseline",
+        "test fixture documentation expected behavior"
+      ],
+      "stable_key": "8feec1982e555bcbcdcb78dd008b8dad62beb020a8d1e68a4d4cb3b37b65d587",
+      "evidence_hash": "4450018e5c3a00d0",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    }
+  ],
+  "feature_gaps": [
+    {
+      "id": "G01",
+      "category": "feature_gap",
+      "url": "https://pypi.org/project/click/",
+      "title": "命令行入口仅手写 sys.argv 过滤，缺少可组合 CLI 工具集能力",
+      "locations": [
+        "main.py:35"
+      ],
+      "evidence": "if __name__ == \"__main__\":\n    nums = [int(s) for s in sys.argv[1:] if s.isdecimal()]\n    print([cached_square(n) for n in unique(nums)])",
+      "impact": {
+        "level": "med",
+        "reason": "直接遍历 sys.argv[1:] 并静默跳过非十进制输入，缺少可组合的命令行接口能力，扩展参数或命令时维护成本较高；click 具体可采用的功能细节待确认。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "manual",
+      "search_hints": [
+        "python cli",
+        "click"
+      ],
+      "stable_key": "6f997e3342ffb150b9b9a1d9cf746b251e60375854efcf533adfe80659c1834e",
+      "evidence_hash": "7124666dd3266979",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "G02",
+      "category": "feature_gap",
+      "url": "https://pypi.org/project/cachetools/",
+      "title": "手写全局字典缓存缺少可扩展记忆化集合与装饰器抽象",
+      "locations": [
+        "main.py:8"
+      ],
+      "evidence": "def cached_square(n):\n    if n in _cache:\n        _cache[n] = _cache.pop(n)\n    elif len(_cache) >= 32:\n        _cache.pop(next(iter(_cache)))\n    _cache[n] = n * n\n    return _cache[n]",
+      "impact": {
+        "level": "med",
+        "reason": "缓存容量 32 与淘汰逻辑写死在单函数内部，且缓存命中后仍重复计算 n * n，缺少可扩展的记忆化集合或装饰器封装；cachetools 具体淘汰策略与适配细节待确认。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "manual",
+      "search_hints": [
+        "python cache",
+        "cachetools"
+      ],
+      "stable_key": "100fbee3798dabea7ef0478ce9f815f6dd024d6ac549b8f56417a5016571cea4",
+      "evidence_hash": "17546f664441c2dc",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    },
+    {
+      "id": "G03",
+      "category": "feature_gap",
+      "url": "https://pypi.org/project/tenacity/",
+      "title": "重试函数参数与异常类型硬编码，缺少通用重试封装",
+      "locations": [
+        "main.py:25"
+      ],
+      "evidence": "def retry(fn):\n    for attempt in range(3):\n        try:\n            return fn()\n        except TimeoutError:\n            if attempt == 2:\n                raise\n            time.sleep(2 ** attempt)",
+      "impact": {
+        "level": "low",
+        "reason": "retry 固定 3 次尝试、仅捕获 TimeoutError 并固定按 2 ** attempt 退避，通用性与可扩展性有限；tenacity 除摘要外的具体重试机制与本项目接入细节待确认。"
+      },
+      "effort": "low",
+      "risk": "low",
+      "verify": "manual",
+      "search_hints": [
+        "python retry",
+        "tenacity"
+      ],
+      "stable_key": "3989426599abd2d090f2e59e69f5e468ec083fa74fde6155aee22341d6379255",
+      "evidence_hash": "e8ecf201feff805f",
+      "lifecycle_status": "open",
+      "status": "verified",
+      "issues": []
+    }
+  ],
+  "reference_set": "3866c1064ac81d4400eed1f40b7106ba3427e869dc0206aae3bec66fba269afe",
+  "schema_version": 1
+}

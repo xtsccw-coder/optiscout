@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = 1
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SENSITIVE_DIRS = {".gemini", ".codex", ".claude", ".ssh", ".aws", ".gnupg", ".kube", ".azure"}
+ROLE_FALLBACK = {"compare": "judge", "patrol_judge": "judge", "web": "scout"}
+ROLE_OVERRIDE_KEYS = {"model", "effort"}
 
 
 def check_path(path):
@@ -100,8 +102,49 @@ def config(path=None):
     return cfg
 
 
+def _validate_role_overrides(table, label):
+    if table is None:
+        return
+    if not isinstance(table, dict):
+        raise ValueError(f"{label} 必须是对象")
+    for role, opts in table.items():
+        if not isinstance(role, str) or not role.strip() or not isinstance(opts, dict):
+            raise ValueError(f"{label}.{role} 必须是对象")
+        unknown = set(opts) - ROLE_OVERRIDE_KEYS
+        if unknown:
+            raise ValueError(f"{label}.{role} 包含不支持的字段：{', '.join(sorted(unknown))}")
+        for key in ROLE_OVERRIDE_KEYS:
+            if key in opts and (not isinstance(opts[key], str) or not opts[key].strip()):
+                raise ValueError(f"{label}.{role}.{key} 必须为非空字符串")
+
+
+def resolve_role(cfg, role):
+    mapped = ROLE_FALLBACK.get(role, role)
+    roles = cfg["roles"]
+    name = roles[role] if role in roles else roles[mapped]
+    base = dict(cfg["backends"].get(name, {}))
+    backend_roles = base.pop("roles", None)
+    if not isinstance(backend_roles, dict):
+        backend_roles = {}
+    top_roles = cfg.get("role_options")
+    if not isinstance(top_roles, dict):
+        top_roles = {}
+    for source in (backend_roles, top_roles):
+        for key in ((mapped, role) if mapped != role else (role,)):
+            override = source.get(key)
+            if isinstance(override, dict):
+                for field in ROLE_OVERRIDE_KEYS:
+                    if field in override and override[field]:
+                        base[field] = override[field]
+    return name, base
+
+
 def validate_config(cfg):
     roles = cfg["roles"]
+    _validate_role_overrides(cfg.get("role_options"), "role_options")
+    for bname, bcfg in cfg["backends"].items():
+        if isinstance(bcfg, dict):
+            _validate_role_overrides(bcfg.get("roles"), f"backends.{bname}.roles")
     for name in ("codex_exec", "codex_script"):
         if cfg["backends"][name].get("sandbox") not in (
                 "full", "danger-full-access", "write", "workspace-write", "read", "read-only"):
@@ -137,7 +180,8 @@ def validate_config(cfg):
     for key, value in search["interval"].items():
         number(value, "search.interval." + key, zero=True)
     for role, name in roles.items():
-        if name not in cfg["backends"] and not (role in ("scout", "analyst", "judge") and name == "none"):
+        if name not in cfg["backends"] and not (
+                role in ("scout", "analyst", "judge", "compare", "patrol_judge", "web") and name == "none"):
             raise ValueError(f"{role} 后端未配置")
 
 

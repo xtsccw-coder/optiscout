@@ -1,0 +1,318 @@
+{
+  "queries": [
+    {
+      "target": "project",
+      "provider": "github",
+      "raw": "python cli tools",
+      "query": "python cli tools",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "project",
+      "provider": "github",
+      "raw": "python utility library",
+      "query": "python library",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "project",
+      "provider": "pypi",
+      "raw": "click",
+      "query": "click",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "project",
+      "provider": "pypi",
+      "raw": "more-itertools",
+      "query": "",
+      "reasons": [
+        "非公开技术词",
+        "PyPI 仅核实完整的单一包名"
+      ],
+      "status": "已拦截"
+    },
+    {
+      "target": "project",
+      "provider": "pypi",
+      "raw": "cachetools",
+      "query": "cachetools",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "project",
+      "provider": "pypi",
+      "raw": "tenacity",
+      "query": "tenacity",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "C01",
+      "provider": "github",
+      "raw": "python dict.fromkeys preserve order deduplication",
+      "query": "python preserve order deduplication",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C01",
+      "provider": "github",
+      "raw": "python unique_everseen deduplicate list",
+      "query": "python deduplicate list",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C01",
+      "provider": "pypi",
+      "raw": "more-itertools",
+      "query": "",
+      "reasons": [
+        "非公开技术词",
+        "PyPI 仅核实完整的单一包名"
+      ],
+      "status": "已拦截"
+    },
+    {
+      "target": "C02",
+      "provider": "github",
+      "raw": "python functools lru_cache maxsize",
+      "query": "python functools",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C02",
+      "provider": "github",
+      "raw": "python lru_cache cache_info hits misses",
+      "query": "python",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C02",
+      "provider": "pypi",
+      "raw": "cachetools",
+      "query": "cachetools",
+      "reasons": [],
+      "status": "缓存"
+    },
+    {
+      "target": "C03",
+      "provider": "github",
+      "raw": "python argparse type int positional arguments",
+      "query": "python argparse type arguments",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C03",
+      "provider": "github",
+      "raw": "python parse signed integer cli validation",
+      "query": "python cli validation",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C04",
+      "provider": "github",
+      "raw": "python pytest parametrize regression tests",
+      "query": "python pytest regression tests",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C04",
+      "provider": "github",
+      "raw": "python unittest mock patch time sleep retry",
+      "query": "python unittest mock patch time retry",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C04",
+      "provider": "pypi",
+      "raw": "pytest",
+      "query": "pytest",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "C04",
+      "provider": "pypi",
+      "raw": "pytest-mock",
+      "query": "pytest-mock",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "C05",
+      "provider": "github",
+      "raw": "python memoization overhead trivial arithmetic",
+      "query": "python memoization",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C05",
+      "provider": "github",
+      "raw": "python cache hit rate profiling",
+      "query": "python cache rate profiling",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C06",
+      "provider": "github",
+      "raw": "python performance regression benchmark baseline",
+      "query": "python performance regression benchmark",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C06",
+      "provider": "github",
+      "raw": "python test fixture documentation expected behavior",
+      "query": "python test documentation",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "C06",
+      "provider": "pypi",
+      "raw": "pytest-benchmark",
+      "query": "",
+      "reasons": [
+        "非公开技术词",
+        "PyPI 仅核实完整的单一包名"
+      ],
+      "status": "已拦截"
+    },
+    {
+      "target": "G01",
+      "provider": "github",
+      "raw": "python composable cli toolkit",
+      "query": "python cli",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "G01",
+      "provider": "github",
+      "raw": "python click cli framework",
+      "query": "python click cli framework",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "G01",
+      "provider": "pypi",
+      "raw": "click",
+      "query": "click",
+      "reasons": [],
+      "status": "缓存"
+    },
+    {
+      "target": "G01",
+      "provider": "pypi",
+      "raw": "typer",
+      "query": "typer",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "G02",
+      "provider": "github",
+      "raw": "python extensible memoizing cache decorators",
+      "query": "python cache",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "G02",
+      "provider": "github",
+      "raw": "python cachetools ttl lru cache",
+      "query": "python cachetools ttl lru cache",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "G02",
+      "provider": "pypi",
+      "raw": "cachetools",
+      "query": "cachetools",
+      "reasons": [],
+      "status": "缓存"
+    },
+    {
+      "target": "G03",
+      "provider": "github",
+      "raw": "python generic retry decorator exception handling",
+      "query": "python retry exception handling",
+      "reasons": [
+        "非公开技术词"
+      ],
+      "status": "已查询"
+    },
+    {
+      "target": "G03",
+      "provider": "github",
+      "raw": "python tenacity exponential backoff retry",
+      "query": "python tenacity exponential backoff retry",
+      "reasons": [],
+      "status": "已查询"
+    },
+    {
+      "target": "G03",
+      "provider": "pypi",
+      "raw": "tenacity",
+      "query": "tenacity",
+      "reasons": [],
+      "status": "缓存"
+    },
+    {
+      "target": "G03",
+      "provider": "pypi",
+      "raw": "backoff",
+      "query": "backoff",
+      "reasons": [],
+      "status": "已查询"
+    }
+  ],
+  "schema_version": 1
+}

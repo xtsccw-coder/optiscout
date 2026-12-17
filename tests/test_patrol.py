@@ -15,7 +15,7 @@ class PatrolTests(BatchCase):
         super().setUp()
         self.package = self.cfg["search"]["fixtures"]["pypi"]["tenacity"][0]
         self.package["version"] = "1.0"
-        self.peer = self.cfg["search"]["fixtures"]["github"]["python cli"][0]
+        self.peer = self.cfg["search"]["fixtures"]["github"]["python cli cache deduplication"][0]
         self.peer.update(repo_id=42, readme_hash="before")
         self.cfg["judge_batch_size"] = 2
 
@@ -122,7 +122,7 @@ class PatrolTests(BatchCase):
         self.assertTrue(any(c["change_type"] == "dependency_changed" for c in result["changes"]))
 
     def test_readme_rank_and_broad_new_ref(self):
-        peers = self.cfg["search"]["fixtures"]["github"]["python cli"]
+        peers = self.cfg["search"]["fixtures"]["github"]["python cli cache deduplication"]
         peers.append(dict(self.peer, repo_id=43, url="https://github.com/example/other"))
         self.patrol()
         self.peer.update(stars=500, readme_hash="after")

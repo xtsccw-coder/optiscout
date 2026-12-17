@@ -235,13 +235,20 @@ class Search:
             self.sleeper(delay)
         self.last[provider] = self.clock()
 
-    def query(self, provider, raw, target):
+    def query(self, provider, raw, target, *, check_quality=False, scope=None):
         if provider not in self.providers:
             raise ValueError("搜索后端不存在")
         query, reasons = self.sanitizer.clean(raw)
         if provider == "pypi" and (query != raw.lower().strip() or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", query)):
             query = ""
             reasons.append("PyPI 仅核实完整的单一包名")
+        elif provider != "pypi" and check_quality and query:
+            quality = self.sanitizer.assess_quality(
+                raw, query, scope=scope or ("project" if target == "project" else "candidate")
+            )
+            if quality:
+                query = ""
+                reasons = sorted(set(reasons + quality))
         entry = dict(target=target, provider=provider, raw=raw, query=query, reasons=reasons, status="中断")
         self.queries.append(entry)
         if self.on_query:

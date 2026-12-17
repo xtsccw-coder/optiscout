@@ -28,6 +28,7 @@
     "executor": "codex_exec",
     "reviewer": "antigravity"
   },
+  "role_options": {},
   "backends": {
     "claude": {
       "exe": "claude"
@@ -48,6 +49,17 @@
     "antigravity": {
       "exe": "agy.exe",
       "model": "Gemini 4 Neon (XHigh)",
+      "roles": {
+        "scout": {
+          "model": "Gemini 4 Neon (High)"
+        },
+        "compare": {
+          "model": "Gemini 4 Neon (XHigh)"
+        },
+        "judge": {
+          "model": "Gemini 4 Neon (XHigh)"
+        }
+      },
       "stamp_file": "~/.optiscout/antigravity-last-call.txt",
       "min_interval_sec": 10,
       "mutex_name": "Local\\gosanke-antigravity"
@@ -77,6 +89,6 @@
     "web_timeout": 180
   },
   "max_feature_gaps": 5,
-  "judge_batch_size": 5,
+  "judge_batch_size": 8,
   "json_repair_retry": true
 }

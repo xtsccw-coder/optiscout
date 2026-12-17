@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .common import SENSITIVE_DIRS, envelope, save
+from .common import ROLE_FALLBACK, ROLE_OVERRIDE_KEYS, SENSITIVE_DIRS, envelope, save
 from .privacy import redact, safe_data
 from .winutil import NamedMutex, authenticode, expand, find_codex, launch_gateway, listening, run_process
 
@@ -255,10 +255,26 @@ def unpack(name, out, stderr=""):
 
 
 class Backend:
-    def __init__(self, name, cfg, calls=None):
+    def __init__(self, name, cfg, calls=None, *, role_options=None):
         self.name, self.cfg, self.calls = name, cfg, calls
+        self.role_options = role_options if isinstance(role_options, dict) else {}
         self.index = {}
         self.json_repair_retry = cfg.get("json_repair_retry", True)
+
+    def _role_cfg(self, role):
+        effective = dict(self.cfg)
+        backend_roles = effective.pop("roles", None)
+        if not isinstance(backend_roles, dict):
+            backend_roles = {}
+        mapped = ROLE_FALLBACK.get(role, role)
+        for source in (backend_roles, self.role_options):
+            for key in ((mapped, role) if mapped != role else (role,)):
+                override = source.get(key)
+                if isinstance(override, dict):
+                    for field in ROLE_OVERRIDE_KEYS:
+                        if field in override and override[field]:
+                            effective[field] = override[field]
+        return effective
 
     @property
     def exe(self):
@@ -330,7 +346,8 @@ class Backend:
         return True, "已找到命令行程序"
 
     def _launch(self, prompt, file, cwd, role, mode, timeout):
-        model, effort = self.cfg.get("model"), self.cfg.get("effort")
+        rcfg = self._role_cfg(role)
+        model, effort = rcfg.get("model"), rcfg.get("effort")
         env, stdin = dict(os.environ), prompt
         exe = self.exe
         if not exe and self.name not in ("codex_script", "antigravity"):
@@ -412,7 +429,7 @@ class Backend:
                     detail = value["_error"]
                 stdout = result.text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
             elif self.name == "magpie":
-                result.text, response = magpie(self.cfg, prompt, timeout)
+                result.text, response = magpie(self._role_cfg(role), prompt, timeout)
                 stdout = json.dumps(response, ensure_ascii=False)
                 result.usage = response.get("usage", {})
                 detail = str(response.get("error") or "")

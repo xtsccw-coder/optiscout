@@ -8,7 +8,7 @@ from typing import Callable
 
 from .backends import Backend, repair_prompt
 from .budget import BudgetController, BudgetExceeded
-from .common import check_path, config, digest, number, prompt, read, save, validate_config
+from .common import check_path, config, digest, number, prompt, read, resolve_role, save, validate_config
 from .privacy import Sanitizer, redact, safe_data
 from .records import event_rows, list_runs, load_run_state, optional, read_events
 from .report import build_report_data, markdown
@@ -128,7 +128,8 @@ class Pipeline:
         for name in ("calls", "search_cache"):
             (self.folder / name).mkdir(exist_ok=True)
         self.state["dry"] = args.dry_run
-        self.models = {k: Backend(k, v, self.folder / "calls") for k, v in cfg["backends"].items()}
+        self.models = {k: Backend(k, v, self.folder / "calls", role_options=cfg.get("role_options"))
+                       for k, v in cfg["backends"].items()}
         for backend in self.models.values():
             # 由流水线发起重试，逐次执行独立的快照检查。
             backend.json_repair_retry = False
@@ -178,11 +179,11 @@ class Pipeline:
         folder = self.folder if args.command == "run" else self.input_dir
 
         def backend(role):
-            name = cfg["roles"][role]
-            options = cfg["backends"].get(name, {})
+            name, options = resolve_role(cfg, role)
             if name == "fake":
-                roles = {"analyst": ["analyst"], "scout": ["scout", "web"], "judge": ["judge", "compare"]}
-                options = {key: options.get("script", {}).get(key) for key in roles[role]}
+                roles = {"analyst": ["analyst"], "scout": ["scout", "web"], "judge": ["judge", "compare"],
+                         "compare": ["compare"]}
+                options = {key: options.get("script", {}).get(key) for key in roles.get(role, [role])}
             return name, options
 
         common = [self.limit, args.dry_run]
@@ -196,9 +197,9 @@ class Pipeline:
         data = optional(folder / "candidates.json") or {}
         if stage == "scout":
             # feature_gaps 和 reference_set 是本阶段写回的派生数据。
-            return digest([*common, backend("scout"), backend("judge"), cfg["search"], cfg["private_terms"],
-                           cfg["public_terms"], cfg["max_feature_gaps"], cfg["judge_batch_size"],
-                           self.scope, args.offline, meta, data.get("candidates")])
+            return digest([*common, backend("scout"), backend("compare"), backend("judge"), cfg["search"],
+                           cfg["private_terms"], cfg["public_terms"], cfg["max_feature_gaps"],
+                           cfg["judge_batch_size"], self.scope, args.offline, meta, data.get("candidates")])
         return digest([*common, self.scope, meta, data, optional(folder / "references.json"),
                        optional(folder / "queries.json")])
 
@@ -290,8 +291,7 @@ class Pipeline:
         return self.guarded_call(backend, message, work, role)
 
     def model(self, role, data):
-        mapped = {"compare": "judge", "patrol_judge": "judge", "web": "scout"}.get(role, role)
-        name = self.cfg["roles"][mapped]
+        name, options = resolve_role(self.cfg, role)
         message = prompt(role, data)
         self.serial += 1
         if self.args.dry_run or name == "none" or (self.args.offline and name != "fake"):
@@ -299,7 +299,6 @@ class Pipeline:
             if role != "web":
                 path.write_text(message, encoding="utf8")
             return {}
-        options = self.cfg["backends"][name]
         if name == "fake":
             options = options.get("script", {}).get(role)
         key = digest([name, options, role, message])
@@ -397,7 +396,8 @@ class Pipeline:
             self.emit("queries", "查询净化记录（仅本地）", dict(queries=retained + search.queries))
         refs["simulated"] = (self.state.get("simulated", False) or "fixtures" in self.cfg["search"] or
                              any(self.cfg["roles"][r] == "fake" for r in ("analyst", "scout", "judge")))
-        refs["scope"] = [item["id"] for item in selected]
+        merged_ids = set(refs.get("merged_ids") or [])
+        refs["scope"] = [item["id"] for item in selected if item["id"] not in merged_ids]
         if previous:
             refs["cards"] += [c for c in previous["cards"] if c["id"] != self.scope]
             refs["scope"] += [cid for cid in previous["scope"] if cid != self.scope]

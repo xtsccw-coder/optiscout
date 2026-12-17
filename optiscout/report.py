@@ -60,6 +60,11 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
     rows, adopt, unverified, rejected = [], [], [], []
     counts = dict(total=len(items), verified=0, unverified=0, **dict.fromkeys(LABELS, 0))
     folder = f'"{run_dir}"' if run_dir is not None else "<运行目录>"
+    succeeded_pairs = {(q["target"], q["provider"]) for q in queries
+                       if q["status"] in ("已查询", "缓存", "模拟")}
+    queries_by_target = {}
+    for q in queries:
+        queries_by_target.setdefault(q["target"], []).append(q)
     for rank, c in enumerate(sorted(items, key=value, reverse=True), 1):
         cid = c["id"]
         card = cards.get(cid, {})
@@ -71,6 +76,14 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
         counts[status] += 1
         counts[verdict] += 1
         sources = [reference_view(r, profile.get("license")) for r in card.get("refs", [])]
+        target_queries = queries_by_target.get(cid, [])
+        search_skipped = None
+        if target_queries and all(q["status"] not in ("已查询", "缓存", "模拟") for q in target_queries):
+            all_reasons = [r for q in target_queries for r in (q.get("reasons") or [])]
+            if "净化后信息不足" in all_reasons:
+                search_skipped = "净化后信息不足，已跳过外部检索"
+            else:
+                search_skipped = "外部查询均被拦截或未完成"
         row = dict(rank=rank, id=cid, category=c.get("category"),
                    category_label=CATEGORIES.get(str(c.get("category")), "未知"),
                    title=c.get("title") or "未命名建议", verdict=verdict,
@@ -83,6 +96,7 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
                    reason=card.get("reason") or "待确认", issues=c.get("issues", []) + card.get("issues", []),
                    stable_key=c.get("stable_key") or card.get("stable_key") or stable_key(c), refs=sources,
                    has_gpl_warning=any(r["license_level"] == "danger" for r in sources),
+                   search_skipped_reason=search_skipped,
                    next_cmd=f"optiscout plan {folder} --only {cid}")
         rows.append(row)
         if status != "verified":
@@ -117,7 +131,11 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
             unverified.append(dict(title="竞品来源待确认", name=row.get("name")))
     for q in queries:
         if q["status"] not in ("已查询", "缓存", "模拟"):
-            unverified.append(dict(title="检索未核实", id=q["target"], provider=q["provider"], reason=q["status"]))
+            if q["provider"] != "pypi" and (q["target"], q["provider"]) in succeeded_pairs and q["status"] == "已拦截":
+                continue
+            detail = "、".join(q.get("reasons") or [])
+            reason = f"{q['status']}（{detail}）" if detail else q["status"]
+            unverified.append(dict(title="检索未核实", id=q["target"], provider=q["provider"], reason=reason))
     top = [r for r in rows if r["status"] == "verified" and r["verdict"] != "no_action"][:3]
     actionable = sum(1 for r in rows if r["status"] == "verified" and r["verdict"] != "no_action")
     replace_n = len({r["id"] for r in adopt})
@@ -195,6 +213,8 @@ def render(data, dep_count):
                     "- 现在哪里不好 " + text(c["problem"]), "- 换了能好多少 " + text(c["expected_gain"]),
                     "- 代价是什么 " + text(c["cost"]), "- 验证 " + text(c["verify"]),
                     f"- {decision}。{text(c['reason'])}", "- 证据 " + text(str(c["evidence"] or "无")[:450])]
+        if c.get("search_skipped_reason"):
+            details.append("- 外部检索 " + text(c["search_skipped_reason"]))
         for ref in c["refs"]:
             details += ["", f"- {link(ref)} · {text(ref['why_relevant'])}",
                         f"  - 星标 {text(ref['stars'] if ref['stars'] is not None else '未知')} · "

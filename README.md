@@ -83,7 +83,7 @@ python -B -m optiscout reject 001-C02 --run-dir runs/sample "需要调整"
   "roles": {"analyst": "none", "scout": "none", "judge": "none"},
   "private_terms": ["internal-project"],
   "public_terms": ["cachetools"],
-  "search": {"providers": ["github", "npm"], "project_hints": ["python cli"]}
+  "search": {"providers": ["github", "npm"], "project_hints": ["python cache deduplication"]}
 }
 ```
 
@@ -98,11 +98,11 @@ python -B -m optiscout reject 001-C02 --run-dir runs/sample "需要调整"
 | `magpie` | 必须显式配置回环地址 `base_url` 和 `model`，例如 `pick:deepseek,kimi`。每次现查并排除禁用渠道 |
 | `fake` | [离线样例](tests/fixtures/fake.json) 展示固定应答、按编号应答及模拟搜索数据 |
 
-默认角色由 `roles` 指定，名称是 `analyst`、`scout`、`judge`、`planner`、`executor`、`reviewer`。到 improve 执行前才校验执行者与复核者必须来自不同家族。`compare` 任务交给 judge，`web` 任务交给 scout。可在 `search.providers` 启用模型网页搜索，在 `search.code` 启用可选的 GitHub 代码检索。
+默认角色由 `roles` 指定，名称是 `analyst`、`scout`、`judge`、`planner`、`executor`、`reviewer`。到 improve 执行前才校验执行者与复核者必须来自不同家族。`compare` 任务交给 judge，`web` 任务交给 scout。可通过 `backends.<后端>.roles.<角色>` 或顶层 `role_options.<角色>` 按角色覆盖 `model` 和 `effort`（默认 `antigravity` 对 `scout` 使用 `Gemini 4 Neon (High)`，对 `compare` 和 `judge` 使用 `Gemini 4 Neon (XHigh)`）。可在 `search.providers` 启用模型网页搜索，在 `search.code` 启用可选的 GitHub 代码检索。
 
 ## 安全边界
 
-- 只有技术白名单内的词可以发往检索接口。当前用户名、主机名、目录名、远端仓库名称和 `private_terms` 优先拦截。可将确认公开的英文技术词加入 `public_terms`。原始查询只在本地留档。查不到冷门词时先看 `queries.json`。
+- 只有技术白名单内的词可以发往检索接口（静态词表打包在 `optiscout/vocab_data.json`，可离线运行 `tools/build_vocab.py` 更新，运行时不联网；支持各段均为公开词的下划线/点号标识符，净化后信息不足或过于泛化的查询不会外发）。当前用户名、主机名、目录名、远端仓库名称和 `private_terms` 优先拦截。可将确认公开的英文技术词加入 `public_terms`。原始查询只在本地留档。查不到冷门词时先看 `queries.json`。
 - 仓库文本、外部描述和模型答卷都是不可信数据。不会克隆、下载或运行外部项目。普通参考链接须命中本次候选结果，标准库限已知官方文档站点。GPL/AGPL 只借思路，许可结论还需人工确认。
 - agy 每次实际启动前检查签名，用命名互斥量串行，两次调用之间至少留 10 秒。不读取其用户数据、不抽取凭据、保留系统网络代理设置。magpie 禁用 Gemini、Google、Antigravity、Vertex、auto/ 和 openai/ 渠道。
 - 报告和日志对疑似密钥做遮蔽。**运行目录仍属于敏感材料**，可能包含私有源码、查询原文和模型原始输出。请保存在受控位置，勿直接发布。技术词过滤只管公开检索，不能阻止授权的模型服务看到输入，也不能证明模型自带搜索工具完全遵循提示词。
@@ -126,4 +126,4 @@ if result["ok"]:
 
 `state.json` 包含阶段、进度和篡改警报。`events.jsonl` 按递增序号记录脱敏事件。`report.json` 提供前三项、完整卡片、替换清单、竞品、未核实项和驳回项。每条建议都说明问题、收益、代价。复制下一步命令即可生成待审批计划。
 
-候选检索词一次生成，判定按 `judge_batch_size` 分批，每批最多 5 项。`max_feature_gaps` 独立控制竞品差距条数。`search.web_timeout` 默认 180 秒。`json_repair_retry` 默认允许一次格式修复，限额错误和超时不重试。Codex 沙箱支持 `full`、`write`、`read` 及其 CLI 长名称。agy 的时间戳位置和互斥量可配置，默认间隔 10 秒。
+候选检索词支持随项目级查词合并生成，判定按 `judge_batch_size` 分批（默认 8 项，上限 10 项）。`max_feature_gaps` 独立控制竞品差距条数，并与已有同主题候选自动去重合并。`search.web_timeout` 默认 180 秒。`json_repair_retry` 默认允许一次格式修复，限额错误和超时不重试。Codex 沙箱支持 `full`、`write`、`read` 及其 CLI 长名称。agy 的时间戳位置和互斥量可配置，默认间隔 10 秒。
