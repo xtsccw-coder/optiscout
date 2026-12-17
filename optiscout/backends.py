@@ -349,13 +349,20 @@ class Backend:
         rcfg = self._role_cfg(role)
         model, effort = rcfg.get("model"), rcfg.get("effort")
         env, stdin = dict(os.environ), prompt
+        if role in ("executor", "reviewer"):
+            from .worktree import local_env
+            env = local_env()
         exe = self.exe
         if not exe and self.name not in ("codex_script", "antigravity"):
             raise ValueError("未找到后端可执行文件")
         if self.name == "claude":
             env = {k: v for k, v in env.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
-            cmd = [exe, "-p", "--setting-sources", "project,local", "--output-format", "json",
-                   "--tools", "WebSearch" if mode == "web" else ""]
+            cmd = [exe, "-p", "--setting-sources", "project,local", "--output-format", "json"]
+            if mode == "write" and role == "executor":
+                cmd += ["--tools", "Read,Glob,Grep,Edit,Write", "--permission-mode", "acceptEdits"]
+                stdin = "请实际编辑当前独立工作树中的获批文件，禁止改动其他位置。\n" + prompt
+            else:
+                cmd += ["--tools", "WebSearch" if mode == "web" else ""]
             if mode == "web":
                 cmd += ["--allowedTools", "WebSearch", "--dangerously-skip-permissions"]
             if effort:
@@ -364,20 +371,25 @@ class Backend:
             if mode == "web":
                 raise ValueError("脚本后端不支持网页搜索，请改用支持网页搜索的后端")
             self.ensure_gateway(start=True)
+            inner = max(1, timeout - 15) if role in ("executor", "reviewer") else timeout
             cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                    "-File", expand(self.cfg["task_script"]), "-Dir", str(cwd),
                    "-PromptFile", str(file), "-Title", role, "-Mode", self.sandbox(),
-                   "-Effort", effort or "high", "-TimeoutSec", str(timeout), "-Via", self.cfg.get("via", "direct"),
+                   "-Effort", effort or "high", "-TimeoutSec", str(inner), "-Via", self.cfg.get("via", "direct"),
                    "-LogRoot", str(file.parent / "codex")]
             stdin = None
-            timeout += 120
+            if role not in ("executor", "reviewer"):
+                timeout += 120
         elif self.name == "codex_exec":
             cmd = [exe] + (["--search"] if mode == "web" else []) + [
                 "exec", "--json", "--skip-git-repo-check", "--sandbox", self.sandbox(),
                 "-c", 'service_tier="default"', "-c", f'model_reasoning_effort="{effort or "high"}"']
         elif self.name == "antigravity":
             env = {k: v for k, v in env.items() if not k.upper().startswith(("GOOGLE_", "GEMINI_", "ANTIGRAVITY_", "VERTEX_"))}
-            cmd = [exe, "-p", f"只读任务文件 {file}，按其中要求仅回复 JSON，不修改文件。",
+            task = (f"读取任务文件 {file}，按其中的获批范围实际编辑当前独立工作树，禁止修改其他位置。"
+                    if mode == "write" and role == "executor"
+                    else f"只读任务文件 {file}，按其中要求仅回复 JSON，不修改文件。")
+            cmd = [exe, "-p", task,
                    "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "0s"]
             if not file.resolve().is_relative_to(Path(cwd).resolve()):
                 if role == "web":
@@ -469,7 +481,7 @@ class Backend:
         finally:
             data = dict(stdout=stdout, stderr=stderr, exit_code=code, error=result.error,
                         session_id=result.session_id, usage=result.usage)
-            save(raw, **(safe_data(data) if role == "web" else data))
+            save(raw, **(safe_data(data) if role in ("web", "executor", "reviewer") else data))
         return result
 
     @staticmethod

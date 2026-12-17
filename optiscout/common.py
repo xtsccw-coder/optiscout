@@ -189,7 +189,25 @@ def validate_improve_roles(cfg: dict, *, allow_fake: bool = False) -> None:
     roles = cfg["roles"]
     if allow_fake and roles["executor"] == roles["reviewer"] == "fake":
         return
-    if roles["executor"].split("_")[0] == roles["reviewer"].split("_")[0]:
+    executor, options = resolve_role(cfg, "executor")
+    if executor == "magpie" or (executor.startswith("codex_") and options.get("sandbox") in ("read", "read-only")):
+        raise ValueError("执行者无法写入文件，请将 executor 换成可写后端或把 Codex 沙箱设为 write")
+
+    def family(role):
+        name, opts = resolve_role(cfg, role)
+        model = str(opts.get("model", "")).casefold()
+        for group, pattern in (("codex", r"codex|gpt-|openai/|\bo[134]\b"),
+                               ("claude", r"claude|anthropic/|sonnet|opus|haiku"),
+                               ("antigravity", r"gemini|google/"), ("deepseek", r"deepseek"),
+                               ("qwen", r"qwen|qwq"), ("llama", r"llama"), ("mistral", r"mi[xs]tral"),
+                               ("glm", r"\bglm|chatglm"), ("kimi", r"kimi|moonshot"),
+                               ("gemma", r"gemma"), ("minimax", r"minimax")):
+            if re.search(pattern, model):
+                return group
+        return name.split("_")[0]
+
+    if (roles["executor"].split("_")[0] == roles["reviewer"].split("_")[0]
+            or family("executor") == family("reviewer")):
         raise ValueError("执行者与复核者必须来自不同模型家族")
 
 

@@ -664,6 +664,7 @@
         : p.candidate_id ? `<span class="chip mono">${esc(T("plan_source_cand"))} ${esc(p.candidate_id)}</span>` : "";
       const timeChip = p.decided_at ? `<span class="chip">${esc(mdhm(p.decided_at))}</span>` : "";
       const showTri = p.problem || p.expected_gain || p.cost;
+      const improvement = (v.improvements || []).find(row => row.plan_id === p.id);
       const staleHead = p.approve_cmd ? T("plan_stale") : T("plan_stale_unapprovable");
       const approveRow = canRunActions(v) && p.approve_cmd && p.status !== "approved"
         ? cmdRow(p.approve_cmd, p.status === "stale" ? T("reapprove_cmd") : T("approve_cmd"), { primary: p.status === "pending" || p.status === "draft" || p.status === "stale" })
@@ -687,10 +688,19 @@
         ${p.license_conclusion ? `<p><b>许可证结论：</b>${esc(p.license_conclusion)}</p>` : ""}
         ${p.files.length ? `<div class="chips">${p.files.map((f) => `<span class="chip mono">${esc(f)}</span>`).join("")}</div>` : ""}
         ${p.refs.length ? `<div class="refs-strip">${p.refs.map(renderRefPill).join("")}</div>` : ""}
-        ${p.verify_commands.length ? `<p><b>验证门槛：</b><code>${esc(p.verify_commands.join(" ; "))}</code></p>` : ""}
+        ${(p.allow_delete || []).length ? `<p><b>允许删除</b> ${esc(p.allow_delete.join("、"))}</p>` : ""}
+        ${p.metric?.command ? `<p><b>指标</b></p><pre>${esc(p.metric.command)}</pre>` : ""}
+        ${(Array.isArray(p.metric?.guards) ? p.metric.guards : []).map(c => `<p><b>Guard</b></p><pre>${esc(c)}</pre>`).join("")}
+        ${p.verify_commands.map(c => `<p><b>验证命令</b></p><pre>${esc(c)}</pre>`).join("")}
         ${(p.manual_acceptance || []).length ? `<p><b>${esc(T("plan_manual"))}：</b>${esc(p.manual_acceptance.join("；"))}</p>` : ""}
         ${(p.prohibitions || []).length ? `<p><b>${esc(T("plan_prohibitions"))}：</b>${esc(p.prohibitions.join("；"))}</p>` : ""}
         ${p.stop_conditions.length ? `<p><b>STOP 条件：</b>${esc(p.stop_conditions.join("；"))}</p>` : ""}
+        ${improvement ? `<section><h4>改进与交叉审查</h4><p>${esc(improvement.summary)}</p>
+          <p>工作树 <code>${esc(improvement.worktree)}</code></p>
+          <p>验证 ${esc(improvement.verification)}　审查 ${esc(improvement.review?.verdict || "待审查")}</p>
+          <details><summary>查看证据和进度</summary><pre>${esc(JSON.stringify(improvement, null, 2))}</pre></details>
+          ${["resume_cmd", "adopt_cmd", "discard_cmd"].map(k => improvement[k] ? `<pre>${esc(improvement[k])}</pre>` : "").join("")}
+        </section>` : ""}
         ${approveRow}
         ${rejectRow}
       </article>`;

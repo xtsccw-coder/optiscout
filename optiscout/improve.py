@@ -1,3 +1,634 @@
-def improve(run_dir, plan_id):
-    """未来在独立 worktree 中执行已批准的计划。"""
-    raise NotImplementedError("第三批实现")
+"""按白名单计划在单独的 Git 工作树中执行、验证和交叉审查。"""
+import json
+import math
+import os
+import re
+import stat
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from .backends import Backend
+from .budget import BudgetController, BudgetExceeded
+from .common import (check_path, config, digest, number, prompt, read, resolve_role,
+                     validate_improve_roles, write_lock)
+from .evidence import directory, plain, publish, result
+from .plan import _digest, _folder, _id, _ledger, _load, _state, verify_plan_approval
+from .privacy import redact, safe_data
+from .records import extract_resume_options
+from .snapshot import Tamper, diff_snapshots, reparse, safe_tree, strict_snapshot, tree_entries
+from .winutil import fs_path, run_process
+from .worktree import (OID, PROTECTED, Violation, check_location, commit, final_diff, git,
+                       dirty_files, head, local_env, remove_worktree, repository, scope, status, validate_path)
+
+
+class ReviewInterrupted(RuntimeError):
+    """只读调用未获得可用结论，允许从审查阶段重试。"""
+
+
+def archive_calls(source, destination, sequence):
+    """临时调用目录不可信。只归档本次普通文件，脚本日志保留层级并脱敏。"""
+    safe_tree(source)
+    plain(destination).mkdir(exist_ok=True)
+    script = fs_path(source) / "codex"
+    for path, _ in tree_entries(source):
+        if not path.is_file():
+            continue
+        if path.is_relative_to(script):
+            target = fs_path(destination) / f"codex-{sequence:03}"
+            for part in path.relative_to(script).parts[:-1]:
+                plain(target).mkdir(exist_ok=True)
+                target /= part
+            plain(target).mkdir(exist_ok=True)
+            with (target / path.name).open("x", encoding="utf8") as stream:
+                stream.write(redact(path.read_text(encoding="utf-8-sig", errors="replace")))
+        elif path.parent == fs_path(source) and path.name.endswith((".prompt.md", ".raw.json")):
+            path.replace(plain(destination / path.name))
+
+
+def approved(folder, pid, root):
+    ok, reason = verify_plan_approval(folder, pid)
+    if not ok:
+        next_cmd = f'optiscout approve "{folder}" {pid}'
+        if "漂移" in reason or "修改" in reason:
+            next_cmd = f'optiscout plan "{folder}"，再运行 optiscout approve "{folder}" 新编号'
+        raise ValueError(f"{reason}，请核对后运行 {next_cmd}")
+    doc, _, md = _load(folder, pid)
+    approval = _ledger(folder).get(pid)
+    if (not approval or approval != doc["approval"] or approval.get("decision") != "approved"
+            or _digest(doc, md) != approval.get("content_digest")
+            or Path(_state(folder)["target"]).resolve() != root):
+        raise ValueError("检查期间批准记录或目标发生变化，请重新核对计划并 approve")
+    if not doc["baseline_head"]:
+        raise ValueError("仓库没有基线提交，请先运行 git status 并完成首次提交，再重新 plan 和 approve")
+    if head(root) != doc["baseline_head"]:
+        raise ValueError(f'HEAD 已漂移，请重新运行 optiscout plan "{folder}" 并 approve 新编号')
+    return doc, md.read_text("utf8")
+
+
+def settings(cfg):
+    opts = cfg["improve"]
+    for key in ("max_files", "max_lines", "max_rounds", "fork_after", "max_rework"):
+        number(opts[key], key, integer=True, zero=key == "max_rework")
+    for key in ("command_timeout", "max_seconds"):
+        number(opts[key], key)
+    if (type(opts["allow_binary"]) is not bool or not isinstance(opts["protected_paths"], list)
+            or not all(isinstance(p, str) and p for p in opts["protected_paths"])):
+        raise ValueError("请检查 improve.allow_binary 和 protected_paths 类型")
+    return opts
+
+
+def review_data(data):
+    if (not isinstance(data, dict) or data.get("verdict") not in ("pass", "rework", "reject")
+            or not isinstance(data.get("issues"), list)):
+        raise ValueError("审查结论格式无效，不能采纳")
+    issues = []
+    for issue in data["issues"]:
+        if (not isinstance(issue, dict) or issue.get("severity") not in
+                ("critical", "high", "major", "blocker", "medium", "low", "info", "严重")
+                or not isinstance(issue.get("message"), str) or not issue["message"].strip()):
+            raise ValueError("审查意见缺少有效的严重级别或说明")
+        issues.append(dict(severity=issue["severity"], message=redact(issue["message"])))
+    conflict = data["verdict"] == "pass" and any(
+        i["severity"] in ("critical", "high", "major", "blocker", "严重") for i in issues)
+    return dict(verdict="rework" if conflict else data["verdict"], issues=issues, conflict=conflict)
+
+
+def measure(metric, output, wt, timeout):
+    if "regex" in metric:
+        # 正则由模型提出，单独限时，避免灾难性回溯堵住主进程。
+        script = ("import sys,re,json\n"
+                  "p,s=json.loads(sys.stdin.buffer.read())\n"
+                  "m=re.search(p,s,re.M)\nprint(float(m[1] if m.groups() else m[0]))")
+        proc = run_process([sys.executable, "-I", "-B", "-c", script], cwd=wt,
+                           input_text=json.dumps([metric["regex"], output]), timeout=timeout, env=local_env())
+        if proc.timed_out or proc.returncode:
+            raise ValueError("正则未能及时提取指标")
+        value = proc.stdout
+    else:
+        value = json.loads(output)
+        for key in metric["json_path"].removeprefix("$.").split("."):
+            value = value[int(key)] if isinstance(value, list) else value[key]
+    if isinstance(value, bool) or not math.isfinite(float(value)):
+        raise ValueError("指标必须为有限数")
+    return float(value)
+
+
+def _meets_threshold(delta, threshold):
+    return delta > 0 and (delta >= threshold or math.isclose(delta, threshold, rel_tol=1e-12))
+
+
+class Improvement:
+    def __init__(self, folder, root, doc, md, cfg, budget, on_event):
+        self.folder, self.root, self.doc, self.md = folder, root, doc, md
+        self.path = directory(folder, doc["id"])
+        self.wt = plain(self.path / "worktree")
+        self.cfg, self.opts, self.budget = cfg, settings(cfg), budget
+        self.metric, self.on_event = doc.get("metric"), on_event
+        self.start = time.monotonic()
+        self.roles = {role: resolve_role(cfg, role) for role in ("executor", "reviewer")}
+        self.identity = {role: [name, opts.get("model")] for role, (name, opts) in self.roles.items()}
+        self.s = {}
+
+    def prepare(self):
+        file = plain(self.path / "evidence.json")
+        if file.exists():
+            s = self.s = read(file)
+            if (s["plan_id"] != self.doc["id"] or s["content_digest"] != self.doc["content_digest"]
+                    or s["baseline_head"] != self.doc["baseline_head"] or s["roles"] != self.identity):
+                raise ValueError("断点与计划或模型分工不一致，请检查旧现场后 discard")
+            if s["status"] in ("failed", "discarded", "adopted") or s.get("tamper_warning"):
+                raise ValueError(s["summary"] + "，该计划已停止，请核对现场并重新定方案")
+            check_location(self.root, self.wt, s)
+            dirty = status(self.wt)
+            if s["phase"] == "writing" or dirty or s.get("tree_digest") != digest(strict_snapshot(self.wt)):
+                raise ValueError("上次写入中断或工作树有变化，已检查 HEAD 和工作区，请人工核对现场，未重派执行者")
+            if s["phase"] in ("verify", "review", "done"):
+                checked, sha, _ = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
+                if sha != s.get("diff_sha256") or checked != s.get("scope"):
+                    raise ValueError("断点与实际差异不一致，请人工核对工作树")
+            self.budget.calls_used = s["budget"]["calls_used"]
+            self.budget.input_chars_used = s["budget"]["input_chars_used"]
+            self.start -= s["elapsed_seconds"]
+            return
+        if self.wt.exists():
+            raise ValueError("工作树已存在且无有效断点，请先人工检查")
+        branch = f"optiscout/{self.doc['id']}-{datetime.now():%Y%m%d-%H%M%S}"
+        base = self.doc["baseline_head"]
+        self.path.mkdir(parents=True, exist_ok=True)
+        warnings = ["主工作区有未提交改动，本次仅从获批提交创建独立工作树。"] if status(self.root) else []
+        git(self.root, "worktree", "add", "-b", branch, self.wt, base)
+        self.s = dict(plan_id=self.doc["id"], content_digest=self.doc["content_digest"], roles=self.identity,
+                      baseline_head=base, branch=branch, worktree=str(self.wt), final_commit=base,
+                      git_dir=str(Path(git(self.wt, "rev-parse", "--absolute-git-dir")).resolve()), best_commit=base,
+                      phase="baseline" if self.metric else "execute", status="running",
+                      max_rounds=self.opts["max_rounds"] if self.metric else 1, reworks=0, stalled=0,
+                      rounds=[], checks=[], reviews=[], calls=[], warnings=warnings, verification="待验证",
+                      review=None, feedback=[], manual_acceptance=self.doc["manual_acceptance"])
+        try:
+            check_location(self.root, self.wt, self.s)
+            if status(self.wt):
+                raise ValueError("新建工作树不干净，请检查 Git 过滤器和换行设置")
+            self.s["tree_digest"] = digest(strict_snapshot(self.wt))
+            self.checkpoint("已从获批基线创建独立工作树", "improve_start")
+        except (Exception, KeyboardInterrupt) as exc:
+            self.s.update(status="failed", error_type=type(exc).__name__)
+            if isinstance(exc, Tamper):
+                self.s["tamper_warning"] = {"message": redact(exc)}
+            self.checkpoint(redact(exc) or "建树中断，请检查现场", "improve_stopped")
+            raise
+
+    def checkpoint(self, message, event="improve_progress"):
+        self.s.update(summary=redact(message), elapsed_seconds=round(time.monotonic() - self.start, 3),
+                      budget=self.budget.snapshot())
+        publish(self.folder, self.s, event, self.on_event)
+
+    def remaining(self, limit):
+        left = self.opts["max_seconds"] - (time.monotonic() - self.start)
+        if left <= 0:
+            self.s["budget_reason"] = "seconds"
+            raise BudgetExceeded("已达到改进总时限，请提高 improve.max_seconds 后续跑")
+        return min(limit, left)
+
+    def snapshots(self):
+        safe_tree(self.wt)
+        outside = {"主工作区": strict_snapshot(self.root), "运行目录": strict_snapshot(self.folder, self.wt)}
+        common = Path(self.s["git_dir"]).parent.parent
+        if not common.is_relative_to(self.root):
+            outside["Git 元数据"] = strict_snapshot(common)
+        return outside, strict_snapshot(self.wt)
+
+    @contextmanager
+    def guard(self, role):
+        outside, before = self.snapshots()
+        if digest(before) != self.s["tree_digest"]:
+            raise Tamper("工作树在两次操作之间被修改，已停止并保留现场")
+        changed = []
+        try:
+            yield changed
+        finally:
+            try:
+                current, after = self.snapshots()
+                changes = {k: d for k in outside if (d := diff_snapshots(outside[k], current[k]))["changed"]}
+                files, new = before["files"], after["files"]
+                changed.extend(n for n in files.keys() | new.keys() if files.get(n) != new.get(n))
+                if role == "executor":
+                    self.created = new.keys() - files.keys()
+                if role in ("reviewer", "command") and changed or ".git" in changed:
+                    changes["独立工作树"] = diff_snapshots(before, after)
+            except (OSError, ValueError) as exc:
+                changes = {"快照失败": redact(exc)}
+            if changes:
+                self.s["tamper_warning"] = changes
+                owner = {"command": "检查命令", "executor": "执行者", "reviewer": "审查员"}[role]
+                details = [f"{area} " + "、".join(n for k in ("added", "deleted", "modified") for n in d[k])
+                           if isinstance(d, dict) else str(d) for area, d in changes.items()]
+                raise Tamper(f"{owner}期间检测到异常改动，已作废结果并保留现场，涉及" + "、".join(details))
+
+    def model(self, role, **extra):
+        s = self.s
+        message = prompt(role, safe_data(dict(plan=self.doc, brief=self.md, **extra)))
+        if self.remaining(self.cfg["timeout"]) < 1:
+            s["budget_reason"] = "seconds"
+            raise BudgetExceeded("剩余时间不足以调用模型")
+        try:
+            self.budget.reserve(message)
+        except BudgetExceeded:
+            s["required_input_chars"] = self.budget.input_chars_used + len(message)
+            s["budget_reason"] = "calls" if self.budget.calls_used >= self.budget.max_calls else "input_chars"
+            raise
+        s.pop("required_input_chars", None)
+        name, cfg = self.roles[role]
+        completed = s["rounds"][-1]["round"] if s["rounds"] else 0
+        call = dict(role=role, backend=name, round=completed + int(role == "executor"))
+        s["calls"].append(call)
+        if role == "executor":
+            s["phase"] = "writing"
+        self.checkpoint("正在按计划修改" if role == "executor" else "正在独立审查", "model_start")
+        start = time.monotonic()
+        # 后端会自行写提示、答卷和脚本日志。放到运行目录旁，核对快照后才归档。
+        try:
+            with tempfile.TemporaryDirectory(dir=self.folder.parent, prefix=".optiscout-") as temp:
+                backend = Backend(name, cfg, Path(temp))
+                backend.index[role] = sum(c["role"] == role for c in s["calls"]) - 1
+                backend.json_repair_retry = False
+                with self.guard(role) as changed:
+                    try:
+                        timeout = int(self.remaining(self.cfg["timeout"]))
+                        if timeout < 1:
+                            s["budget_reason"] = "seconds"
+                            raise BudgetExceeded("剩余时间不足以调用模型")
+                    except BudgetExceeded:
+                        s["phase"] = "execute" if role == "executor" else "review"
+                        s["calls"].pop()
+                        self.budget.calls_used -= 1
+                        self.budget.input_chars_used -= len(message)
+                        raise
+                    reply = backend.call(message, cwd=self.wt, role=role,
+                                         mode="write" if role == "executor" else "read",
+                                         timeout=timeout, expect_json=role == "reviewer")
+                archive_calls(Path(temp), self.path / "calls", len(s["calls"]))
+        finally:
+            call["seconds"] = round(time.monotonic() - start, 3)
+        call["ok"] = reply.ok
+        if not reply.ok:
+            if "额度" in reply.error and not changed:
+                s["phase"] = "execute" if role == "executor" else "review"
+                s["budget_reason"] = "backend"
+                raise BudgetExceeded(reply.error)
+            raise ValueError(reply.error or "模型调用失败，已保留现场")
+        return reply, changed
+
+    def command(self, kind, cmd, index=0):
+        # 同一提交上已经完成的检查可复用，避免多命令中途被打断时重跑前几条。
+        for completed in self.s["checks"]:
+            if (completed["commit"] == self.s["final_commit"] and completed["kind"] == kind
+                    and completed["command"] == cmd and completed["index"] == index):
+                return completed
+        shell = (f'cmd.exe /d /s /c "{cmd}"' if os.name == "nt" else ["/bin/sh", "-c", cmd])
+        with tempfile.TemporaryDirectory(dir=self.folder.parent, prefix=".checks-") as cache, self.guard("command"):
+            timeout = self.remaining(self.opts["command_timeout"])
+            proc = run_process(shell, cwd=self.wt, timeout=timeout, env=local_env(cache))
+        output = redact(proc.stdout + "\n" + proc.stderr)
+        file = f"check-{len(self.s['checks']) + 1:03}.txt"
+        plain(self.path / file).write_text(output, "utf8")
+        row = dict(kind=kind, index=index, command=cmd, output=file, summary=output.strip()[-1600:],
+                   seconds=round(proc.elapsed, 3), exit_code=proc.returncode, timed_out=proc.timed_out,
+                   ok=not proc.returncode and not proc.timed_out, commit=self.s["final_commit"])
+        if dirty := dirty_files(self.wt):
+            self.s["tamper_warning"] = {"files": dirty}
+            raise Tamper("检查命令改动了工作树，已停止并保留现场：" + "、".join(dirty))
+        self.s["tree_digest"] = digest(strict_snapshot(self.wt))
+        if kind == "metric" and row["ok"]:
+            try:
+                row["value"] = measure(self.metric, proc.stdout, self.wt, self.remaining(timeout))
+            except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+                row.update(ok=False, summary="未能提取有效指标。" + row["summary"])
+        self.s["checks"].append(row)
+        label = {"metric": "指标", "guard": "Guard", "verify": "验证"}[kind]
+        outcome = "通过" if row["ok"] else "超时" if row["timed_out"] else "失败"
+        if "value" in row:
+            outcome = str(row["value"])
+        self.checkpoint(f"{label} {outcome}　{cmd}", "check_done")
+        return row
+
+    def execute(self):
+        s = self.s
+        experiment = bool(self.metric and not s["reworks"])
+        _, changed = self.model("executor", allowed_scope=self.doc["allowed_scope"],
+                                prohibitions=self.doc["prohibitions"],
+                                protected_paths=[*PROTECTED, *self.opts["protected_paths"]],
+                                experiment=experiment, feedback=s["feedback"], history=s["rounds"],
+                                branch=s["branch"], best=s.get("best_value"))
+        check_location(self.root, self.wt, s)
+        base = s["final_commit"]
+        row = dict(round=len(s["rounds"]) + (0 if self.metric else 1), parent=base, branch=s["branch"], metric=None,
+                   experiment=experiment, kept=False)
+        staged = False
+        try:
+            for name in sorted(changed):
+                validate_path(self.wt, self.doc, self.opts, name.rstrip("/"), directory=name.endswith("/"))
+            git(self.wt, "add", "-A", "--", ".")
+            staged = True
+            checked = scope(self.wt, self.doc, self.opts, base)
+            if any(n not in checked["files"] for n in changed if not n.endswith("/")):
+                raise Violation("存在未纳入 Git 差异的改动，请检查忽略规则或文件过滤器")
+            if not checked["files"]:
+                raise Violation("执行者没有产生可验证的改动")
+        except Violation as exc:
+            row.update(reason=redact(exc), rejected_paths=sorted(map(redact, changed)))
+            if staged:
+                row["rejected_tree"] = git(self.wt, "write-tree")
+            s["rounds"].append(row)
+            s["scope"] = dict(ok=False, reason=row["reason"])
+            check_location(self.root, self.wt, s)
+            git(self.wt, "restore", "--source=HEAD", "--staged", "--worktree", "--", ".")
+            safe_tree(self.wt)
+            # 不加 --exclude-standard，保留忽略文件。由 Git 判断未跟踪，避免大小写别名误删。
+            untracked = set(git(self.wt, "ls-files", "--others", "-z").split("\0"))
+            for name in self.created & untracked:
+                if name.endswith("/"):
+                    continue
+                path = fs_path(self.wt) / name
+                if os.path.lexists(path):
+                    info = path.lstat()
+                    if not reparse(info) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        path.unlink()
+            for name in sorted(self.created, reverse=True):
+                path = fs_path(self.wt) / name
+                if name.endswith("/") and path.is_dir() and not any(path.iterdir()):
+                    path.rmdir()
+            raise
+        title = "rework: " if s["reworks"] else "experiment: " if self.metric else "improve: "
+        tip = commit(self.wt, title + self.doc["id"] + f" #{row['round']}")
+        s.update(final_commit=tip, tree_digest=digest(strict_snapshot(self.wt)))
+        row.update(commit=tip, scope=checked)
+        s["scope"], s["diff_sha256"], _ = final_diff(self.wt, self.doc, self.opts, tip)
+        if self.metric:
+            s.update(phase="measure", pending=row)
+        else:
+            row.update(kept=True, reason="范围通过，进入验证")
+            s["rounds"].append(row)
+            s.update(phase="verify")
+        self.checkpoint("已提交本轮改动，等待检查", "round_committed")
+
+    def experiment(self):
+        s, metric = self.s, self.metric
+        row = s["pending"]
+        guards = [self.command("guard", cmd, i) for i, cmd in enumerate(metric.get("guards", []))]
+        guard_ok = all(c["ok"] for c in guards)
+        test = self.command("metric", metric["command"]) if guard_ok else {}
+        value = test.get("value")
+        reason = "指标提取或命令失败" if guard_ok else "Guard 未通过"
+        keep = False
+        if value is not None:
+            direction = 1 if metric["direction"] == "max" else -1
+            delta = (value - s["best_value"]) * direction
+            threshold = metric.get("min_delta", 0)
+            if row["experiment"]:
+                keep = _meets_threshold(delta, threshold)
+                reason = "改善达标" if keep else "未达到改善门槛"
+            else:
+                gain = (value - s["rounds"][0]["metric"]) * direction
+                if not _meets_threshold(gain, threshold):
+                    reason = "返工后未达到基线改善门槛"
+                else:
+                    keep = delta >= 0 or math.isclose(value, s["best_value"], rel_tol=1e-12, abs_tol=1e-12)
+                    reason = "返工后指标未退化" if keep else "返工后指标退化"
+        row.update(kept=keep, reason=reason, metric=value, guard_ok=guard_ok)
+        if keep:
+            # 容差内的返工可以成为下一轮起点，但不能逐轮降低历史最佳值。
+            s.update(best_commit=row["commit"], stalled=0)
+            if delta > 0:
+                s["best_value"] = value
+        else:
+            check_location(self.root, self.wt, s)
+            if s["best_commit"] != row["parent"] or not OID.fullmatch(s["best_commit"]):
+                raise ValueError("最佳提交与本轮起点不一致，停止回退")
+            git(self.wt, "reset", "--hard", s["best_commit"])
+            s.update(final_commit=s["best_commit"], stalled=s["stalled"] + 1)
+            s["scope"], s["diff_sha256"], _ = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
+        s["rounds"].append(s.pop("pending"))
+        more = row["round"] < s["max_rounds"] and not s["reworks"]
+        if more and s["stalled"] >= self.opts["fork_after"]:
+            old = s["branch"]
+            branch = re.sub(r"-fork\d+$", "", old) + f"-fork{row['round']}"
+            git(self.wt, "switch", "--no-track", "-c", branch, s["best_commit"])
+            git(self.root, "update-ref", "-d", "refs/heads/" + old, s["best_commit"])
+            s.update(branch=branch, stalled=0)
+            row["fork"] = branch
+        s.update(phase="execute" if more else "verify", tree_digest=digest(strict_snapshot(self.wt)))
+        self.checkpoint((f"指标 {value}，" if value is not None else "") +
+                        reason + ("，保留改动" if keep else "，已回退"), "round_done")
+        if s["reworks"] and not keep:
+            self.rework([reason, *s["feedback"]])
+
+    def rework(self, feedback):
+        s = self.s
+        if s["reworks"] >= self.opts["max_rework"]:
+            raise ValueError("返工次数已用尽，未通过验证或审查，不能采纳")
+        s.update(reworks=s["reworks"] + 1, feedback=feedback, phase="execute")
+        self.checkpoint("已记录问题，准备返工", "rework")
+
+    def verify(self):
+        s = self.s
+        rows = [self.command("verify", cmd, i) for i, cmd in enumerate(self.doc["verify_commands"])]
+        s["verification"] = "通过" if rows else "无自动验证，请人工验收"
+        if not all(row["ok"] for row in rows):
+            s["verification"] = "失败"
+        if not s.get("scope", {}).get("files") or (self.metric and s["best_commit"] == s["baseline_head"]):
+            raise ValueError("没有可保留的改进，最终验证已执行，不提供采纳")
+        if not all(row["ok"] for row in rows):
+            self.rework([row for row in rows if not row["ok"]])
+        else:
+            s["phase"] = "review"
+            self.checkpoint("已完成最终验证，等待交叉审查", "verification_done")
+
+    def review(self):
+        s = self.s
+        checked, sha, diff = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
+        if sha != s["diff_sha256"] or checked != s["scope"] or status(self.wt):
+            raise ValueError("验证后的差异有变化，停止审查")
+        try:
+            reply, _ = self.model("reviewer", diff=diff, verification=s["checks"], evidence=s)
+            verdict = review_data(reply.data)
+        except (TimeoutError, ValueError) as exc:
+            raise ReviewInterrupted("本次只读审查未完成，可续跑重审：" + redact(exc)) from exc
+        s["reviews"].append(verdict)
+        s["review"] = verdict
+        if verdict["conflict"]:
+            s["warnings"].append("审查结论与严重问题矛盾，按返工处理")
+        if verdict["verdict"] == "reject":
+            raise ValueError("审查员拒绝了本次改动，请查看证据中的问题")
+        if verdict["verdict"] == "rework":
+            self.rework(verdict["issues"])
+        else:
+            s.update(status="done", phase="done")
+            self.checkpoint("改进已通过交叉审查，请完成人工验收后决定是否采纳。", "improve_done")
+
+    def baseline(self):
+        row = self.command("metric", self.metric["command"])
+        if not row["ok"]:
+            raise ValueError("基线指标命令失败或无法提取数值，请检查计划")
+        self.s.update(best_value=row["value"], phase="execute")
+        self.s["rounds"].append(dict(round=0, metric=row["value"], kept=True,
+                                     commit=self.s["baseline_head"], reason="基线"))
+        self.checkpoint("已记录基线指标", "baseline_done")
+
+    def run(self):
+        self.prepare()
+        s = self.s
+        if s["status"] == "done":
+            return result(s)
+        s["status"] = "running"
+        s.pop("error_type", None)
+        s.pop("budget_reason", None)
+        try:
+            steps = dict(baseline=self.baseline, execute=self.execute, measure=self.experiment,
+                         verify=self.verify, review=self.review)
+            while s["status"] == "running":
+                self.remaining(1)
+                steps[s["phase"]]()
+        except (Exception, KeyboardInterrupt) as exc:
+            partial = isinstance(exc, (BudgetExceeded, KeyboardInterrupt, ReviewInterrupted))
+            message = redact(exc) or "用户中断，已保留进度"
+            if isinstance(exc, Tamper):
+                s.setdefault("tamper_warning", {"message": message})
+            if s["phase"] == "writing" and not isinstance(exc, (Tamper, Violation)):
+                try:
+                    check_location(self.root, self.wt, s)
+                    s["interrupted_status"] = redact(status(self.wt)).replace("\0", " ")
+                except (OSError, ValueError) as error:
+                    s["interrupted_status"] = redact(error)
+                partial = False
+                message += "，写入未确认，请人工核对 HEAD 和工作区，未重派执行者"
+            if isinstance(exc, BudgetExceeded) and s.get("budget_reason") in ("calls", "input_chars"):
+                message = "模型预算已用完，请调高 --max-calls 或 --max-input-chars 后续跑"
+            s["warnings"].append(message)
+            s.update(status="partial" if partial else "failed", error_type=type(exc).__name__)
+            event = "tamper_detected" if isinstance(exc, Tamper) else (
+                "budget_exceeded" if isinstance(exc, BudgetExceeded) else "improve_stopped")
+            self.checkpoint(message, event)
+        return result(s)
+
+
+def improve(run_dir, plan_id, *, cfg=None, offline=False, max_calls=None, max_input_chars=None, on_event=None):
+    folder, pid = _folder(run_dir), _id(plan_id)
+    if not folder.is_dir():
+        raise ValueError("运行目录不存在，请先运行 optiscout plan")
+    with write_lock(folder):
+        state = _state(folder)
+        root = check_path(Path(state["target"]).resolve())
+        repository(root, folder)
+        doc, md = approved(folder, pid, root)
+        saved = extract_resume_options(state, folder=folder)
+        cfg = cfg if cfg is not None else config(saved["config"])
+        validate_improve_roles(cfg, allow_fake=True)
+        fake = [cfg["roles"][r] == "fake" for r in ("executor", "reviewer")]
+        if saved["dry_run"] or (not all(fake) and (offline or saved["offline"] or state.get("simulated") or any(fake))):
+            raise ValueError("预演不能改进，离线或模拟记录只支持双 fake 后端，请检查配置")
+        limits = settings(cfg)["budget"]
+        for key in ("max_calls", "max_input_chars"):
+            number(limits[key], key, integer=True, zero=True)
+        budget = BudgetController(limits["max_calls"] if max_calls is None else max_calls,
+                                  limits["max_input_chars"] if max_input_chars is None else max_input_chars)
+        return Improvement(folder, root, doc, md, cfg, budget, on_event).run()
+
+
+def replan_message(folder, pid):
+    """按原候选重新定方案。必须看到新任务书并明确输入 approve 才会继续。"""
+    doc, _, _ = _load(folder, pid)
+    source = ("--from-patrol " + _id(doc["patrol_change_id"]) if doc.get("patrol_change_id")
+              else "--only " + _id(doc["candidate_id"]))
+    quoted = "'" + str(folder).replace("'", "''") + "'"
+    return ("主工作区 HEAD 已变化，请在 PowerShell 重新定方案，核对新计划后输入 approve 才会继续：\n"
+            f"$run = {quoted}\n"
+            f"$p = optiscout plan $run {source} --json | ConvertFrom-Json\n"
+            "if ($p.ok -and $p.data.id) {\n"
+            "  $p.data | ConvertTo-Json -Depth 30\n"
+            "  if ((Read-Host '核对命令和修改范围后输入 approve') -ceq 'approve') {\n"
+            "    optiscout approve $run $p.data.id\n"
+            "    if ($LASTEXITCODE -eq 0) { optiscout improve $run $p.data.id }\n"
+            "  }\n"
+            "}")
+
+
+def require_clean(root, wt):
+    dirty = []
+    for label, path in (("主工作区", root), ("独立工作树", wt)):
+        if names := dirty_files(path):
+            dirty.append(label + " " + "、".join(names))
+    if dirty:
+        raise ValueError("工作区不干净，请先处理未提交的文件：" + "；".join(dirty))
+
+
+def _deliver(folder, pid, *, merge, cfg, on_event):
+    root = check_path(Path(read(folder / "state.json")["target"]).resolve())
+    repository(root, folder)
+    path = directory(folder, pid)
+    s = read(plain(path / "evidence.json"))
+    wt = plain(path / "worktree")
+    if s["plan_id"] != pid or s["status"] == "discarded":
+        raise ValueError("找不到对应的独立工作树")
+    tip = s["final_commit"]
+    if merge:
+        if s["status"] == "adopted":
+            raise ValueError("本次改进已采纳，无需重复合并，可以运行 discard 清理工作树")
+        check_location(root, wt, s)
+        if (s["status"] != "done" or s["phase"] != "done" or s.get("tamper_warning")
+                or review_data(s["review"])["verdict"] != "pass" or not s["scope"].get("ok")):
+            raise ValueError("改进尚未通过验证和交叉审查，不能采纳")
+        if git(root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD":
+            raise ValueError("主工作区处于分离 HEAD 状态，请用 git switch 切回要采纳的分支后重试")
+        if head(root) != s["baseline_head"]:
+            raise ValueError(replan_message(folder, pid))
+        require_clean(root, wt)
+        doc, _ = approved(folder, pid, root)
+        verified = [c["command"] for c in s["checks"]
+                    if c["kind"] == "verify" and c["commit"] == tip and c["ok"]]
+        if (not s["reviews"] or s["reviews"][-1] != s["review"]
+                or verified != doc["verify_commands"] or not s["calls"]
+                or s["calls"][-1]["role"] != "reviewer" or not s["calls"][-1].get("ok")):
+            raise ValueError("最终提交缺少对应的验证或独立审查证据")
+        if (doc["content_digest"] != s["content_digest"] or doc["baseline_head"] != s["baseline_head"]
+                or not s["scope"].get("files") or s["verification"] != (
+                    "通过" if doc["verify_commands"] else "无自动验证，请人工验收")):
+            raise ValueError("证据与批准计划或验证要求不一致")
+        if cfg is None:
+            cfg = config(extract_resume_options(_state(folder), folder=folder)["config"])
+        checked, sha, _ = final_diff(wt, doc, settings(cfg), tip)
+        if sha != s["diff_sha256"] or checked != s["scope"] or digest(strict_snapshot(wt)) != s["tree_digest"]:
+            raise ValueError("最终工作树或改动指纹已变化，拒绝采纳")
+        branch = git(root, "symbolic-ref", "--short", "HEAD")
+        git(root, "merge-base", "--is-ancestor", doc["baseline_head"], tip)
+        if head(root) != doc["baseline_head"]:
+            raise ValueError(replan_message(folder, pid))
+        require_clean(root, wt)
+        if git(root, "rev-parse", "--abbrev-ref", "HEAD") != branch:
+            raise ValueError("采纳前当前分支已切换，请检查 git status")
+        git(root, "merge", "--ff-only", "--no-overwrite-ignore", tip)
+        s.update(status="adopted", summary=f"已快进合并到 {branch}，未推送。可以运行 discard 清理工作树，不影响已合并的代码。")
+    else:
+        remove_worktree(root, wt, s)
+        s.update(status="discarded", summary="已删除本次独立工作树和分支，保留审查证据。")
+    publish(folder, s, s["status"], on_event)
+    return result(s)
+
+
+def _delivery(run_dir, plan_id, merge, cfg, on_event):
+    folder, pid = _folder(run_dir), _id(plan_id)
+    if not folder.is_dir():
+        raise ValueError("运行目录不存在")
+    with write_lock(folder):
+        return _deliver(folder, pid, merge=merge, cfg=cfg, on_event=on_event)
+
+
+def adopt(run_dir, plan_id, *, cfg=None, on_event=None):
+    return _delivery(run_dir, plan_id, True, cfg, on_event)
+
+
+def discard(run_dir, plan_id, *, on_event=None):
+    return _delivery(run_dir, plan_id, False, None, on_event)

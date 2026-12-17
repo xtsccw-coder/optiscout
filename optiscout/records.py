@@ -1,9 +1,10 @@
 """不创建目录的记录查询接口，以及 CLI 与网页面板共用的状态/续跑辅助函数。"""
 import json
+import os
 from collections import deque
 from pathlib import Path
 
-from .common import check_path, read
+from .common import ID_RE, check_path, read
 from .winutil import expand
 
 
@@ -127,12 +128,94 @@ def read_events(run_dir: str | Path, after_seq: int = 0) -> list[dict]:
     return list(event_rows(check_path(Path(run_dir).resolve()), after_seq))
 
 
+def improvement_paths(folder):
+    directory = folder / "improve"
+    if directory.is_dir() and not directory.is_symlink() and not directory.is_junction():
+        for child in sorted(directory.iterdir()):
+            path = child / "evidence.json"
+            if (ID_RE.fullmatch(child.name) and not child.is_symlink() and not child.is_junction()
+                    and not path.is_symlink() and path.is_file()):
+                yield path
+
+
+def improvement_commands(folder, doc):
+    """只从当前目录、已校验编号和状态生成命令，不复用记录中的命令文本。"""
+    pid = doc["plan_id"]
+    if not ID_RE.fullmatch(pid):
+        raise ValueError("计划编号无效")
+    args = f"{_quote_arg(folder)} {pid}"
+    status = doc.get("status")
+    resume = ""
+    if status == "partial" and not doc.get("tamper_warning"):
+        resume = "optiscout improve " + args
+        if doc.get("error_type") == "BudgetExceeded":
+            budget = doc.get("budget")
+            budget = budget if isinstance(budget, dict) else {}
+            calls, chars = budget.get("max_calls"), budget.get("max_input_chars")
+            needed = doc.get("required_input_chars")
+            reason = doc.get("budget_reason")
+            if reason is None:  # 兼容没有记录原因的旧断点，只根据实际预算判断。
+                used = budget.get("calls_used")
+                if type(used) is int and type(calls) is int and used >= calls:
+                    reason = "calls"
+                elif type(chars) is int and type(needed) is int and needed > chars:
+                    reason = "input_chars"
+            if reason in ("calls", "input_chars"):
+                resume += f" --max-calls {max(16, 2 * calls) if type(calls) is int else 16}"
+                if type(chars) is int and type(needed) is int and needed > chars:
+                    resume += f" --max-input-chars {max(needed, chars * 2, 480000)}"
+    return dict(resume_cmd=resume,
+                adopt_cmd="optiscout adopt " + args if status == "done" and not doc.get("tamper_warning") else "",
+                discard_cmd="optiscout discard " + args if status != "discarded" else "",
+                evidence_path=str(Path(folder) / "improve" / pid / "evidence.md"))
+
+
+def improvements(folder):
+    rows = []
+    for p in improvement_paths(Path(folder)):
+        doc = optional(p)
+        if doc and doc.get("plan_id") == p.parent.name:
+            doc.update(improvement_commands(folder, doc))
+            rows.append(doc)
+    return rows
+
+
 def load_run_state(run_dir: str | Path) -> dict:
     folder = check_path(Path(run_dir).resolve())
     parts = {k: optional(folder / f"{k}.json") for k in ("state", "profile", "candidates", "references", "report")}
     from .plan import list_plans
     return dict(**parts, patrol=optional(folder / "patrol.json"), plans=list_plans(folder),
+                improvements=improvements(folder),
                 run_dir=str(folder), events=list(deque(event_rows(folder), maxlen=100)))
+
+
+def find_plan_runs(cfg_or_root, pid: str) -> list[str]:
+    """按精确大小写扫描所有运行目录中的 plans/<pid>.json，不因 state.json 损坏而漏计。"""
+    if not ID_RE.fullmatch(pid):
+        return []
+    root = cfg_or_root["record_root"] if isinstance(cfg_or_root, dict) else cfg_or_root
+    target_name = pid + ".json"
+    matches = []
+    try:
+        root = check_path(Path(expand(root)).resolve())
+        if not root.is_dir():
+            return []
+        for folder in root.iterdir():
+            if folder.name == "_projects" or folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+                continue
+            plans_dir = folder / "plans"
+            if plans_dir.is_symlink() or plans_dir.is_junction() or not plans_dir.is_dir():
+                continue
+            with os.scandir(plans_dir) as entries:
+                for entry in entries:
+                    if entry.name == target_name:
+                        path = Path(entry.path)
+                        if not path.is_symlink() and not path.is_junction() and path.is_file():
+                            matches.append(str(folder))
+                        break
+    except OSError as exc:
+        raise ValueError("无法完整扫描计划目录，不能确认编号唯一性，请用 --run-dir 指定运行目录") from exc
+    return sorted(matches)
 
 
 def list_runs(cfg_or_root) -> list[dict]:

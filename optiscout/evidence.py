@@ -1,0 +1,101 @@
+"""改进断点和给人看的证据共用一份数据。"""
+import json
+
+from .common import save
+from .pipeline import now
+from .privacy import safe_data
+from .records import event_rows, improvement_commands, optional
+from .report import SEVERITY, VERDICT, attach_improvements, text
+
+
+def plain(path):
+    if path.is_symlink() or path.is_junction() or (path.is_file() and path.stat().st_nlink > 1):
+        raise ValueError("记录路径被链接替换，请检查现场")
+    return path
+
+
+def directory(folder, pid):
+    if plain(folder).resolve() != folder:
+        raise ValueError("运行目录被替换，请检查现场")
+    return plain(plain(folder / "improve") / pid)
+
+
+def markdown(s):
+    scope = s.get("scope", {})
+    lines = ["# 改进证据 " + s["plan_id"], "", text(s["summary"]), "", "## 改了什么", ""]
+    for name, kind in scope.get("files", {}).items():
+        lines.append("- " + {"A": "新增", "M": "修改", "D": "删除"}[kind] + " " + text(name))
+    lines += ["", "范围检查　" + ("通过" if scope.get("ok") else text(scope.get("reason", "待检查"))),
+              "", "最终验证　" + text(s["verification"]), "", "## 交叉审查", ""]
+    for review in s["reviews"]:
+        lines.append("- " + VERDICT[review["verdict"]])
+        lines.extend("  - " + text(SEVERITY[i["severity"]]) + "　" + text(i["message"]) for i in review["issues"])
+    for key, label in (("warnings", "告警"), ("manual_acceptance", "人工验收")):
+        if s[key]:
+            lines += ["", "## " + label, ""] + ["- " + text(v) for v in s[key]]
+    for key in ("resume_cmd", "adopt_cmd", "discard_cmd"):
+        if s.get(key):
+            lines += ["", "    " + s[key]]
+    lines += ["", "## 各轮取舍", ""]
+    for row in s["rounds"]:
+        decision = "保留" if row["kept"] else "未保留"
+        lines.append(f"- 第 {row['round']} 轮　{decision}　{text(row['reason'])}")
+        for key, label in (("metric", "指标"), ("commit", "提交"), ("fork", "分叉"), ("rejected_tree", "被拒绝的树")):
+            if row.get(key) is not None:
+                lines.append(f"  - {label}　{text(row[key])}")
+    lines += ["", "## 验证和测量", ""]
+    for c in s["checks"]:
+        outcome = "超时" if c["timed_out"] else "通过" if c["ok"] else "失败"
+        lines += [f"- {c['kind']}　{outcome}　{c['seconds']} 秒　{text(c['output'])}",
+                  "", "      " + c["command"], "", "  " + text(c["summary"] or "无输出")]
+    lines += ["", "## 基线和调用记录", ""]
+    for key, label in (("content_digest", "计划指纹"), ("baseline_head", "基线"), ("branch", "分支"),
+                       ("worktree", "工作树"), ("final_commit", "当前提交"), ("diff_sha256", "差异指纹")):
+        lines.append(f"- {label}　{text(s.get(key))}")
+    lines.append(f"- 共 {len(s['calls'])} 次调用，输入 {s['budget']['input_chars_used']} 字符，累计用时 {s['elapsed_seconds']} 秒")
+    for call in s["calls"]:
+        lines.append(f"- {text(call['role'])}　{text(call['backend'])}　{call.get('seconds', '待确认')} 秒")
+    return "\n".join(lines) + "\n"
+
+
+def publish(folder, s, event, on_event=None):
+    pid = s["plan_id"]
+    path = directory(folder, pid)
+    s.update(updated=now(), **improvement_commands(folder, s))
+    save(plain(path / "evidence.json"), **s)
+    plain(path / "evidence.md").write_text(markdown(s), encoding="utf8")
+    if s["status"] != "running" and not s.get("tamper_warning"):
+        report = optional(plain(folder / "report.json"))
+        if report and isinstance(report.get("markdown"), str):
+            attach_improvements(report, folder)
+            save(folder / "report.json", **report)
+            plain(folder / "report.md").write_text(report["markdown"], encoding="utf8")
+    events = plain(folder / "events.jsonl")
+    seq = max((e["seq"] for e in event_rows(folder)), default=0) + 1
+    current = s["rounds"][-1]["round"] if s["rounds"] else 0
+    if event == "model_start":
+        current = s["calls"][-1]["round"]
+    elif s.get("pending"):
+        current = s["pending"]["round"]
+    row = safe_data(dict(ts=now(), seq=seq, event=event, stage="improve", message=s["summary"],
+                         current=current, total=s["max_rounds"],
+                         data=dict(plan_id=pid, phase=s["phase"], status=s["status"],
+                                   role=s["calls"][-1]["role"] if event == "model_start" else None)))
+    with events.open("a+b") as stream:
+        if stream.tell():
+            stream.seek(-1, 2)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
+        stream.write((json.dumps(row, ensure_ascii=False) + "\n").encode("utf8"))
+    if on_event:
+        try:
+            on_event(row)
+        except Exception:
+            pass
+
+
+def result(s):
+    return dict(summary=s["summary"], changed_files=list(s.get("scope", {}).get("files", {})),
+                verification=s["verification"], review=s["review"], adopt_cmd=s["adopt_cmd"],
+                **{k: v for k, v in s.items() if k not in
+                   ("summary", "verification", "review", "adopt_cmd")})

@@ -1,27 +1,32 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 from .autoconfig import ensure_local_config, find_gh
 from .backends import Backend
-from .common import ID_RE, ROOT, check_path, config, validate_improve_roles
-from .improve import improve
+from .common import ID_RE, ROOT, check_path, config
+from .improve import adopt, discard, improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
-from .plan import approve_plan, plan, reject_plan
+from .plan import _folder, _load, _state, _validate, approve_plan, plan, plan_commands, reject_plan
 from .patrol import dismiss_change, run_patrol
 from .privacy import redact
-from .records import build_resume_cmd, extract_resume_options, list_runs, optional
+from .records import build_resume_cmd, extract_resume_options, find_plan_runs, list_runs, optional
+from .report import SEVERITY, VERDICT
 from .winutil import expand
 
 COMMANDS = ("doctor", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve",
-            "patrol", "dismiss", "approve", "reject")
+            "patrol", "dismiss", "approve", "reject", "adopt", "discard")
 VALUE_FLAGS = {"--config", "--run-dir", "--only", "--max-candidates", "--test", "--bench", "--timeout", "--port", "--run",
                "--from-patrol", "--max-calls", "--max-input-chars", "--project"}
 STAGE_META = {"patrol": (1, 1, "巡逻"), "scan": (1, 3, "扫描项目"), "scout": (2, 3, "查找参考"), "report": (3, 3, "生成报告"), "probe": (1, 1, "试查参考")}
 ROLE_LABELS = {"planner": "方案员", "patrol_judge": "巡逻评审员", "analyst": "分析员", "scout": "侦察员", "compare": "竞品对比", "judge": "评审员", "web": "网页检索"}
+ROLE_LABELS.update(executor="执行者", reviewer="审查员")
+PLAN_ACTIONS = ("approve", "reject", "improve", "adopt", "discard")
+PLAN_ID_RE = re.compile(r"\d{3,}-[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
 
 
 class Parser(argparse.ArgumentParser):
@@ -81,7 +86,9 @@ def parser():
         "plan": "从已核实候选或巡逻变化生成待审批任务书",
         "approve": "批准指定计划并绑定当前内容与项目基线",
         "reject": "驳回指定计划",
-        "improve": "按批准方案改进（第三批开放）",
+        "improve": "在独立工作树中按批准方案修改、验证和交叉审查",
+        "adopt": "将通过审查的改动快进合并到当前分支",
+        "discard": "删除指定改进的独立工作树和分支",
     }
     for cmd, desc in descs.items():
         sub = subs.add_parser(cmd, help=desc, description=desc)
@@ -93,15 +100,21 @@ def parser():
             sub.add_argument("--broad", action="store_true", help="本次也重跑广泛搜索")
             sub.add_argument("--max-calls", type=int, help="本次模型调用上限")
             sub.add_argument("--max-input-chars", type=int, help="本次模型输入字符上限")
-        elif cmd in ("plan", "improve"):
+        elif cmd == "plan":
             sub.add_argument("target", nargs="?", metavar="运行目录")
-            if cmd == "plan":
-                sub.add_argument("--from-patrol", metavar="变化编号")
-        elif cmd in ("approve", "reject", "dismiss"):
-            sub.add_argument("identifier", metavar="变化编号" if cmd == "dismiss" else "计划编号")
-            sub.add_argument("extra", nargs="?", metavar="计划编号" if cmd == "approve" else "理由")
-            if cmd == "dismiss":
-                sub.add_argument("--project", help="目标目录或项目键")
+            sub.add_argument("--from-patrol", metavar="变化编号")
+        elif cmd in PLAN_ACTIONS:
+            sub.add_argument("identifier", nargs="?", metavar="运行目录或计划编号")
+            sub.add_argument("extra", nargs="?", metavar="计划编号或理由" if cmd == "reject" else "计划编号")
+            if cmd == "reject":
+                sub.add_argument("reason", nargs="?", metavar="理由")
+            if cmd == "improve":
+                sub.add_argument("--max-calls", type=int, help="含已有进度的模型调用上限")
+                sub.add_argument("--max-input-chars", type=int, help="含已有进度的模型输入字符上限")
+        elif cmd == "dismiss":
+            sub.add_argument("identifier", metavar="变化编号")
+            sub.add_argument("extra", nargs="?", metavar="理由")
+            sub.add_argument("--project", help="目标目录或项目键")
         elif cmd == "probe":
             sub.add_argument("provider", choices=("github", "pypi", "npm", "web"))
             sub.add_argument("query", metavar="查询词")
@@ -191,7 +204,7 @@ def apply_saved_resume_options(args, raw_argv: list[str]) -> dict | None:
     在自动初始化和读取配置之前调用，把原运行记录的 offline/dry_run/config/only/max_candidates 应用到实际 args，
     防止离线或历史未知模式运行被静默升级为真实模型调用。
     """
-    if args.command in ("scout", "report", "plan"):
+    if args.command in ("scout", "report", "plan", "improve", "adopt", "discard"):
         resume_dir = Path(args.target)
     elif args.command in ("run", "scan", "patrol") and args.run_dir:
         resume_dir = Path(args.run_dir)
@@ -244,7 +257,12 @@ class ProgressPrinter:
         msg = row.get("message") or ""
         data = row.get("data") or {}
         line = None
-        if event == "stage_start":
+        if stage == "improve":
+            if event in ("improve_start", "baseline_done", "check_done", "round_committed", "round_done",
+                         "verification_done", "rework", "model_start"):
+                phase = ROLE_LABELS.get(data.get("role"), "改进")
+                line = f"[{phase}·第 {row['current']} 轮] {msg}"
+        elif event == "stage_start":
             line = f"{prefix} {msg}…"
         elif event == "stage_reuse":
             line = f"{prefix} 已完成，直接复用上次结果"
@@ -420,6 +438,56 @@ def _args_resume_options(args) -> dict:
     }
 
 
+def resolve_plan_args(args):
+    first, second, folder = args.identifier, args.extra, args.run_dir
+    reason = getattr(args, "reason", None)
+    if not first or not first.strip():
+        raise ValueError(f"请运行 optiscout {args.command} <运行目录> <计划编号>")
+    if args.command == "reject" and not reason and second is not None:
+        first_is_plan = bool(PLAN_ID_RE.fullmatch(first))
+        if folder is not None and first_is_plan:
+            reason, second = second, None
+        elif not (_looks_like_path(first) or Path(first).is_dir()
+                  or (not first_is_plan and PLAN_ID_RE.fullmatch(second))):
+            reason, second = second, None
+    if second is not None:
+        if folder is not None:
+            raise ValueError("运行目录重复指定")
+        folder, pid = first, second
+    else:
+        pid = first
+    if not ID_RE.fullmatch(pid):
+        raise ValueError("计划编号无效")
+    if folder is None:
+        matches = find_plan_runs(config(args.config), pid)
+        if len(matches) != 1:
+            raise ValueError("计划不存在或编号不唯一，请用 --run-dir 指定运行目录")
+        folder = matches[0]
+    if not folder.strip():
+        raise ValueError("运行目录不能为空")
+    args.target, args.plan_id, args.reason = folder, pid, reason or ""
+
+
+def print_improvement(data):
+    print(data["summary"])
+    print("改动文件", "、".join(data["changed_files"]) or "无")
+    print("验证", data["verification"])
+    review = data.get("review") or {}
+    print("审查", VERDICT.get(review.get("verdict"), "尚未通过"))
+    for row in review.get("issues", []):
+        print("  -", SEVERITY.get(row["severity"], "待定"), row["message"])
+    print("证据：", data["evidence_path"])
+    for title, values in (("告警", [v for v in data["warnings"] if v != data["summary"]]),
+                          ("人工验收", data["manual_acceptance"])):
+        if values:
+            print(title + "：")
+            for value in values:
+                print("  -", value)
+    for key, title in (("resume_cmd", "续跑"), ("adopt_cmd", "确认采纳合并"), ("discard_cmd", "放弃并清理")):
+        if data[key]:
+            print(title + "：", data[key])
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -451,6 +519,18 @@ def main(argv=None):
                 raise ValueError("参数错误，请用 --help 查看命令和可选项。")
         command = output["command"] = args.command
         target_arg = getattr(args, "target", None)
+        if command in PLAN_ACTIONS:
+            # argparse 默认用最后一次赋值覆盖前一次，需同时检查子命令前后的选项。
+            options = normalized[:normalized.index("--")] if "--" in normalized else normalized
+            if sum(tok.partition("=")[0] == "--run-dir" for tok in options) > 1:
+                raise ValueError("运行目录重复指定")
+        if command == "improve" and args.identifier is None:
+            output["data"] = dict(help=_format_help_for(command))
+            print(json.dumps(output, ensure_ascii=False) if machine else output["data"]["help"])
+            return 0
+        if command in PLAN_ACTIONS:
+            resolve_plan_args(args)
+            target_arg = args.target
         if command == "plan" and target_arg is None:
             if args.run_dir and (Path(args.run_dir) / "state.json").is_file():
                 target_arg = args.target = args.run_dir
@@ -498,7 +578,7 @@ def main(argv=None):
             mode = "none" if args.no_open else "browser" if args.browser else "window"
             return serve(cfg, port=args.port, open_mode=mode, initial_run=args.web_run)
         # N1：在自动初始化与加载配置之前，对所有续跑入口统一恢复原运行的安全选项
-        if command in ("run", "scan", "scout", "report", "patrol", "plan"):
+        if command in ("run", "scan", "scout", "report", "patrol", "plan", "improve", "adopt", "discard"):
             apply_saved_resume_options(args, raw_argv)
         if command in ("run", "scan", "scout", "patrol"):
             _maybe_auto_init(args, machine=machine)
@@ -537,6 +617,10 @@ def main(argv=None):
             output["data"] = data
             if not machine:
                 print(data.get("message") or f"已生成待审批计划 {data['id']}　{Path(args.target) / data['md_file']}")
+                for kind, cmd in plan_commands(data):
+                    print(kind, cmd)
+                if data.get("allow_delete"):
+                    print("允许删除", "、".join(data["allow_delete"]))
         elif command == "dismiss":
             project = args.project
             by_path = project and Path(project).is_dir()
@@ -547,32 +631,40 @@ def main(argv=None):
             if not machine:
                 print("已驳回变化", args.identifier)
         elif command in ("approve", "reject"):
-            folder, pid = args.run_dir, args.identifier
-            if command == "approve" and args.extra:
-                if folder:
-                    raise ValueError("运行目录重复指定")
-                folder, pid = pid, args.extra
-            if not folder:
-                if not ID_RE.fullmatch(pid):
-                    raise ValueError("计划编号无效")
-                matches = [r["run_dir"] for r in list_runs(cfg)
-                           if (Path(r["run_dir"]) / "plans" / (pid + ".json")).is_file()]
-                if len(matches) != 1:
-                    raise ValueError("计划不存在或编号不唯一，请用 --run-dir 指定运行目录")
-                folder = matches[0]
+            folder, pid = args.target, args.plan_id
             output["run_dir"] = str(Path(folder).resolve())
+            if not machine and command == "approve":
+                directory = _folder(folder)
+                doc, _, _ = _load(directory, pid)
+                _validate(doc, check_path(Path(_state(directory)["target"]).resolve()))
+                for kind, cmd in plan_commands(doc):
+                    print(kind, redact(cmd))
             output["data"] = (approve_plan(folder, pid) if command == "approve"
-                              else reject_plan(folder, pid, args.extra or ""))
+                              else reject_plan(folder, pid, args.reason))
             if not machine:
                 print("已批准计划" if command == "approve" else "已驳回计划", pid)
-        elif command == "improve":
-            validate_improve_roles(cfg)
-            try:
-                improve(args.target, None)
-            except NotImplementedError as exc:
-                output["data"] = dict(implemented=False, message=str(exc))
-                if not machine:
-                    print(exc)
+                if command == "approve" and output["data"].get("baseline_head"):
+                    print(f'optiscout improve "{output["run_dir"]}" {pid}')
+        elif command in ("improve", "adopt", "discard"):
+            output["run_dir"] = str(Path(args.target).resolve())
+            if args.dry_run:
+                raise ValueError("预演模式不允许修改工作树或分支")
+            if command == "improve":
+                data = improve(args.target, args.plan_id, cfg=cfg, offline=args.offline,
+                               on_event=None if machine else ProgressPrinter(),
+                               max_calls=args.max_calls, max_input_chars=args.max_input_chars)
+            elif command == "adopt":
+                data = adopt(args.target, args.plan_id, cfg=cfg)
+            else:
+                data = discard(args.target, args.plan_id)
+            output["data"] = data
+            if data["status"] in ("failed", "partial"):
+                exit_code = 1
+                output.update(ok=False, status=data["status"], error=dict(
+                    type=data["error_type"], message=data["summary"], resume_cmd=data["resume_cmd"],
+                    hint="请核对 evidence.md 和独立工作树"))
+            if not machine:
+                print_improvement(data)
         else:
             if command == "probe":
                 args.target = "."

@@ -15,6 +15,14 @@ import shutil
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
+def fs_path(path: Path) -> Path:
+    """对已定位的目录使用 Windows 扩展路径，子文件也可超过 MAX_PATH。"""
+    if os.name != "nt" or not path.is_absolute() or str(path).startswith("\\\\?\\"):
+        return path
+    name = str(path)
+    return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)
+
+
 def expand(p: str | os.PathLike | None) -> str:
     """展开 ~ 和 %VAR%。空值原样返回。"""
     if not p:
@@ -42,6 +50,7 @@ class ProcResult:
     stderr: str
     timed_out: bool
     elapsed: float
+    stdout_bytes: bytes = b""
 
 
 def kill_tree(pid: int) -> None:
@@ -55,7 +64,7 @@ def kill_tree(pid: int) -> None:
                    creationflags=CREATE_NO_WINDOW)
 
 
-def run_process(cmd: list[str], *, cwd: str | None = None, env: dict | None = None,
+def run_process(cmd: list[str] | str, *, cwd: str | None = None, env: dict | None = None,
                 input_text: str | None = None, timeout: float | None = None) -> ProcResult:
     """运行子进程，stdin 以 UTF-8 字节写入，stdout/stderr 按 UTF-8 解码；超时就杀整棵进程树。"""
     start = time.monotonic()
@@ -79,7 +88,7 @@ def run_process(cmd: list[str], *, cwd: str | None = None, env: dict | None = No
         except Exception:  # noqa: BLE001 孙进程还占着管道时宁可丢掉输出
             out, err = b"", b""
     return ProcResult(-1 if timed_out else p.returncode, decode(out), decode(err), timed_out,
-                      time.monotonic() - start)
+                      time.monotonic() - start, out)
 
 
 class NamedMutex:

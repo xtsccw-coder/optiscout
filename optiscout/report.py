@@ -3,12 +3,16 @@ import html
 import re
 
 from .privacy import detect_secret, redact, safe_data, valid_url
+from .records import improvements
 from .scan import stable_key
 from .scout import license_note, maintenance
 
 LABELS = dict(replace_with_library="改用现成库", adapt_implementation="借鉴实现",
               write_ourselves="自行实现", no_action="暂不处理")
 LEVEL = {"high": 3, "med": 2, "low": 1}
+VERDICT = {"pass": "通过", "rework": "需返工", "reject": "拒绝"}
+SEVERITY = {"critical": "严重", "blocker": "阻断", "major": "重大", "high": "高",
+            "medium": "中", "low": "低", "info": "提示", "严重": "严重"}
 CATEGORIES = dict(performance="性能", correctness="正确性", reinvented_wheel="重复造轮子",
                   architecture="架构", security="安全", tests="测试", dx="开发体验",
                   docs="文档", feature_gap="功能差距")
@@ -159,7 +163,32 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
                           simulated=bool(refs.get("simulated")), items=rows, top3=top, adopt_libraries=adopt,
                           competitors=list(competitors.values()), unverified=unverified, rejected=rejected))
     data["markdown"] = redact(render(data, len(profile.get("dependencies", []))))
+    if run_dir:
+        attach_improvements(data, run_dir)
     return data
+
+
+def attach_improvements(data, folder):
+    marker = "\n## 改进与交叉审查\n"
+    md = data["markdown"].partition(marker)[0]
+    rows = data["improvements"] = safe_data(improvements(folder))
+    if rows:
+        md += marker
+    for row in rows:
+        md += "\n### " + text(row["plan_id"]) + "\n\n"
+        md += "- 结论　" + text(row.get("summary")) + "\n"
+        md += "- 工作树　" + _code_line(row.get("worktree")) + "\n"
+        md += "- 验证　" + text(row.get("verification")) + "\n"
+        review = row.get("review") if isinstance(row.get("review"), dict) else {}
+        md += "- 审查　" + VERDICT.get(str(review.get("verdict")), "待审查") + "\n"
+        for issue in review.get("issues", []) if isinstance(review.get("issues"), list) else []:
+            if isinstance(issue, dict):
+                md += "  - " + SEVERITY.get(str(issue.get("severity")), "待定") + "　" + text(issue.get("message")) + "\n"
+        for key, label in (("evidence_path", "证据"), ("resume_cmd", "续跑"), ("adopt_cmd", "确认采纳合并"),
+                           ("discard_cmd", "放弃并清理")):
+            if row.get(key):
+                md += f"- {label}　" + _code_line(row[key]) + "\n"
+    data["markdown"] = md
 
 
 def report(profile, items, refs, queries, *, run_dir=None):

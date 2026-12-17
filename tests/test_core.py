@@ -18,7 +18,7 @@ FIX = ROOT / "tests" / "fixtures"
 
 class LocalCase(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix=".test-", dir=ROOT)
+        directory = tempfile.TemporaryDirectory(prefix=".test-")
         self.addCleanup(directory.cleanup)
         self.work = Path(directory.name)
         self.cfg = config(FIX / "fake.json")

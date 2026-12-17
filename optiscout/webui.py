@@ -24,9 +24,10 @@ from pathlib import Path
 
 from .common import ID_RE, ROOT, VERSION, check_path, read as strict_read
 from .plan import _path as _plan_path, _source as _plan_source, _validate as _plan_validate
+from .records import improvement_paths
 from .privacy import redact, safe_data, valid_url
 from .records import _quote_arg, build_resume_cmd, extract_resume_options, load_run_state, optional, report_is_ready
-from .report import build_report_data
+from .report import attach_improvements, build_report_data
 from .winutil import expand
 
 APP_ID = "optiscout-panel"
@@ -650,6 +651,8 @@ def _load_plans(folder: Path, evaluated_plans=None, state: dict | None = None) -
             "expected_gain": str(doc.get("expected_gain") or ""),
             "cost": str(doc.get("cost") or ""),
             "verify_commands": [str(x) for x in _arr(doc.get("verify_commands"))],
+            "metric": _obj(doc.get("metric")),
+            "allow_delete": [str(x) for x in _arr(doc.get("allow_delete"))],
             "manual_acceptance": [str(x) for x in _arr(doc.get("manual_acceptance"))],
             "prohibitions": [str(x) for x in _arr(doc.get("prohibitions"))],
             "stop_conditions": [str(x) for x in _arr(doc.get("stop_conditions"))],
@@ -742,6 +745,10 @@ def run_stamp(folder: Path, *, include_target: bool = False) -> str:
             plan_jsons = [p for p in files if p.suffix.lower() == ".json"]
     except OSError:
         parts.append("-")
+    try:
+        parts.extend(f"{p.parent.name}/{p.stat().st_mtime_ns}/{p.stat().st_size}" for p in improvement_paths(folder))
+    except OSError:
+        parts.append("-")
     if include_target and plan_jsons:
         target_tok = _target_plan_stamp(folder, plan_jsons)
         if target_tok is None:
@@ -793,6 +800,16 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
     project_key = state.get("project_key") or _obj(bundle.get("profile")).get("project_key")
     patrol = _load_patrol(root, folder, project_key, state)
     plans = _load_plans(folder, bundle.get("plans"), state)
+    changes = bundle.get("improvements", [])
+    started = {row["plan_id"] for row in changes}
+    for plan in plans:
+        pid = plan["id"]
+        ready = (plan["effective_status"] == "approved" and bool(plan.get("baseline_head"))
+                 and pid not in started and not (folder / "improve" / pid).exists()
+                 and not state.get("tamper_warning"))
+        plan["improve_cmd"] = f"optiscout improve {_quote_arg(folder)} {pid}" if ready else ""
+    if report and isinstance(report.get("markdown"), str) and (changes or report.get("improvements")):
+        attach_improvements(report, folder)
     summary = run_summary(folder, state, report, run_id=run_id, plans_count=len(plans))
     target = summary["target"]
     # R2-M3：已完成巡逻（含 done+incomplete 矛盾态）禁止返回 --run-dir 续跑命令（后端 patrol.py:548 会直接拒绝）
@@ -840,6 +857,7 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
         "report": report,
         "patrol": patrol,
         "plans": plans,
+        "improvements": changes,
         "files": files,
     })
 

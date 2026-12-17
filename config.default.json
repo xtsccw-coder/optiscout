@@ -6,6 +6,18 @@
   "max_candidates": 10,
   "max_file_bytes": 524288,
   "source_chars": 60000,
+  "improve": {
+    "max_files": 20,
+    "max_lines": 1000,
+    "allow_binary": false,
+    "protected_paths": [],
+    "max_rework": 2,
+    "max_rounds": 8,
+    "fork_after": 3,
+    "command_timeout": 120,
+    "max_seconds": 3600,
+    "budget": {"max_calls": 16, "max_input_chars": 480000}
+  },
   "patrol": {
     "broad_search_interval_days": 7,
     "max_push": 3,

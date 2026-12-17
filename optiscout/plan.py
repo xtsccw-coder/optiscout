@@ -1,14 +1,15 @@
 """只读生成任务书。批准由本地显式操作写入独立账本。"""
 import hashlib
 import re
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from .common import ID_RE, check_path, config, digest, read, save, write_lock
+from .common import ID_RE, check_path, config, digest, number, read, save, write_lock
 from .pipeline import Pipeline, RunOptions, now
 from .privacy import redact, safe_data
 from .records import extract_resume_options, optional
 from .report import reference_view, text, value
 from .scan import git
+from .winutil import fs_path
 
 MODIFIED = "计划内容已修改，原批准已失效，请重新审批"
 DRIFT = "目标项目基线已漂移，原批准已失效，请重新审批"
@@ -102,6 +103,8 @@ def _path(root, name):
             or any(part.endswith((" ", ".")) or part.lower() == ".git" for part in win.parts)
             or re.search(r'[:*?"<>|\x00-\x1f]', name)):
         raise ValueError("计划路径必须是项目内合法相对路径")
+    if len(str(root / name).encode("utf-16-le")) >= 2 * 240:
+        root = fs_path(root)
     path = root
     for part in win.parts:
         path = check_path(path / part)
@@ -110,6 +113,37 @@ def _path(root, name):
     if not path.resolve().is_relative_to(root):
         raise ValueError("计划路径越界")
     return path
+
+
+def plan_commands(doc):
+    if "metric" in doc:
+        metric = doc["metric"]
+        _validate_metric(metric)
+        yield "指标", metric["command"]
+        for cmd in metric.get("guards", []):
+            yield "Guard", cmd
+    if not isinstance(doc.get("verify_commands"), list):
+        raise ValueError("计划 verify_commands 应为命令数组")
+    for cmd in doc["verify_commands"]:
+        yield "验证", cmd
+
+
+def _validate_metric(m):
+    if not isinstance(m, dict) or m.get("direction") not in ("min", "max"):
+        raise ValueError("metric.direction 必须是 min 或 max")
+    number(m.get("min_delta", 0), "metric.min_delta", zero=True)
+    if not isinstance(m.get("guards", []), list):
+        raise ValueError("metric.guards 必须是命令数组")
+    if not isinstance(m.get("command"), str) or ("regex" in m) == ("json_path" in m):
+        raise ValueError("指标需要 command，并从 regex 和 json_path 中选一个")
+    pattern = m.get("regex", m.get("json_path"))
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ValueError("指标提取规则不能为空")
+    if "regex" in m:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError("指标正则无效") from exc
 
 
 def _validate(obj, root):
@@ -125,10 +159,24 @@ def _validate(obj, root):
     if not obj["verify_commands"] and not any(len(v.strip()) >= 5 and v.strip() not in ("待确认", "待人工确认", "需要人工验收")
                                               for v in obj["manual_acceptance"]):
         raise ValueError("无自动验证命令时必须写明人工验收方法")
-    scope = [_path(root, name) for name in obj["allowed_scope"]]
+    scope = []
+    for name in obj["allowed_scope"]:
+        _path(root, name)
+        scope.append(PurePosixPath(name.replace("\\", "/")))
+    for kind, cmd in plan_commands(obj):
+        if (not isinstance(cmd, str) or not cmd.strip() or re.search(r"[\x00-\x1f\x7f]", cmd)
+                or redact(cmd) != cmd or "[疑似密钥:" in cmd):
+            raise ValueError(f"{kind}命令须为不含密钥或控制符的单行文本")
+        if re.search(r"(?i)\bgit(?:\.exe)?\b[^\n]*?\b(?:push|merge|pull|send-pack)\b", cmd):
+            raise ValueError("检查命令不得合并或推送代码")
+        if re.search(r"(?i)\boptiscout\b.*?\b(?:approve|reject|improve|adopt|discard)\b", cmd):
+            raise ValueError("检查命令不得审批计划或操作改进工作树")
+    deletes = obj.get("allow_delete", [])
+    if not isinstance(deletes, list) or not all(isinstance(p, str) and p in obj["files"] for p in deletes):
+        raise ValueError("allow_delete 只能逐个列出 files 中允许删除的路径")
     for name in obj["files"]:
         path = _path(root, name)
-        if path.is_dir() or not any(path.is_relative_to(p) for p in scope):
+        if path.is_dir() or not any(PurePosixPath(name.replace("\\", "/")).is_relative_to(p) for p in scope):
             raise ValueError("计划文件超出允许范围或指向目录")
 
 
@@ -171,6 +219,12 @@ def _markdown(doc):
     section("6. 选择理由与放弃的方案", [doc["rationale"], *doc["rejected_alternatives"]])
     section("7. 实施步骤", [f"{i}. {s}" for i, s in enumerate(doc["steps"], 1)])
     section("8. 禁止事项", doc["prohibitions"])
+    if doc.get("allow_delete"):
+        section("明确允许删除", doc["allow_delete"])
+    if m := doc.get("metric"):
+        section("实验指标", [m["command"], str(m.get("regex", m.get("json_path"))),
+                         f"方向 {m['direction']}，最小改善 {m.get('min_delta', 0)}",
+                         *("Guard " + s for s in m.get("guards", []))])
     section("9. 验证与人工验收", [*("命令 " + s for s in doc["verify_commands"]),
                                    *("人工 " + s for s in doc["manual_acceptance"])])
     section("10. STOP 条件与项目基线", [*doc["stop_conditions"], "HEAD " + (doc["baseline_head"] or "无"),
@@ -201,6 +255,9 @@ def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_r
     if not result:
         raise ValueError("方案员未启用或没有返回计划，请检查离线配置")
     doc = safe_data({k: result.get(k) for k in (*TEXT, *LISTS)})
+    for key in ("metric", "allow_delete"):
+        if result.get(key) is not None:
+            doc[key] = safe_data(result[key])
     if isinstance(doc["manual_acceptance"], str):
         doc["manual_acceptance"] = [doc["manual_acceptance"]] if doc["manual_acceptance"].strip() else []
     _validate(doc, pipeline.root)
@@ -236,6 +293,10 @@ def _load(folder, pid):
     md = path.with_suffix(".md")
     if path.is_symlink() or md.is_symlink() or not path.is_file():
         raise ValueError("计划不存在或使用了链接")
+    # Windows 的 is_file() 不区分大小写。真正缺失的任务书仍允许驳回。
+    names = {entry.name for entry in path.parent.iterdir()}
+    if path.name not in names or (md.name not in names and any(n.casefold() == md.name.casefold() for n in names)):
+        raise ValueError("计划不存在，请核对计划编号和文件名大小写")
     doc = read(path)
     if doc.get("id") != pid or doc.get("md_file") != "plans/" + md.name:
         raise ValueError(MODIFIED)
