@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tomllib
+from collections import deque
 from pathlib import Path
 
 from .common import ID_RE, SENSITIVE_DIRS, check_path, digest
@@ -69,11 +70,85 @@ def guess_license(content):
     return None
 
 
-def files(root, limit, exclude, hashes=None):
-    repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
-    # 父仓库可能忽略整个目标目录，此时只解释目标内部的忽略规则。
-    if repo and git(root, "check-ignore", "--no-index", "."):
-        repo = False
+def _scan_dirs(base, dirs, exclude):
+    return sorted(d for d in dirs if d.lower() not in SKIP and not (base/d).is_symlink()
+                  and not (base/d).is_junction() and (base/d).resolve() != exclude
+                  and not (base/d/"pyvenv.cfg").exists())
+
+
+def _git_paths(root, exclude):
+    root_path = Path(root)
+    pending = deque([""])
+    order = [""]
+    ready = {}
+    batch = []
+
+    def linked(parent):
+        # 排队或等待输出期间，任一层目录都可能被换成链接。
+        base = root_path
+        for part in parent.split("/"):
+            base = base / part
+            if base.is_symlink() or base.is_junction():
+                return True
+        return False
+
+    def candidates(parent):
+        if parent and linked(parent):
+            return
+        base = root_path / parent
+        entry = next(os.walk(base), None)
+        if entry is None:
+            return
+        _, dirs, names = entry
+        for name in _scan_dirs(base, dirs, exclude):
+            yield (base / name).relative_to(root).as_posix(), True
+        for name in sorted(names):
+            yield (base / name).relative_to(root).as_posix(), False
+
+    def flush():
+        stdin = "".join(rel + "\0" for rel, _, _ in batch)
+        skip = set(git(root, "check-ignore", "--no-index", "-z", "--stdin",
+                       stdin=stdin).split("\0"))
+        for rel, is_dir, parent in batch:
+            if rel in skip:
+                continue
+            children, paths = ready[parent]
+            if is_dir:
+                children.append(rel)
+                pending.append(rel)
+            else:
+                paths.append(rel)
+        batch.clear()
+
+    while pending:
+        size = 0
+        # 固定本层目录数，新通过检查的子目录留给下一层。
+        for _ in range(len(pending)):
+            parent = pending.popleft()
+            ready[parent] = ([], [])
+            for rel, is_dir in candidates(parent):
+                length = len(rel.encode("utf-8")) + 1
+                if batch and (len(batch) >= 1024 or size + length > 256 * 1024):
+                    flush()
+                    size = 0
+                batch.append((rel, is_dir, parent))
+                size += length
+        if batch:
+            flush()
+
+        # 按原先排序后的深度优先顺序输出。遇到尚未检查的目录时再扫描下一层。
+        # 取舍：为保持这个顺序，已检查但还轮不到输出的路径会暂存在 ready 里，最坏接近全部未忽略路径数。
+        # 唯一调用方 profile() 本来就把每个文件全文留在内存里，相比之下暂存的路径字符串可以忽略；
+        # 换来的是 entries、file_hashes 和依赖列表的顺序与逐目录检查时完全一致。
+        while order and order[-1] in ready:
+            parent = order.pop()
+            children, paths = ready.pop(parent)
+            order.extend(reversed(children))
+            if paths and not (parent and linked(parent)):
+                yield from paths
+
+
+def _local_paths(root, limit, exclude):
     rules = []
 
     def ignored(rel):
@@ -90,38 +165,45 @@ def files(root, limit, exclude, hashes=None):
     for parent, dirs, names in os.walk(root):
         base = Path(parent)
         ignore = base / ".gitignore"
-        if not repo and ignore.is_file() and not ignore.is_symlink() and ignore.stat().st_size <= limit:
+        if ignore.is_file() and not ignore.is_symlink() and ignore.stat().st_size <= limit:
             prefix = "" if base == root else base.relative_to(root).as_posix() + "/"
             rules.extend((prefix, s.strip()) for s in ignore.read_text("utf8", errors="replace").splitlines()
                          if s.strip() and not s.startswith("#"))
-        dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP and not (base/d).is_symlink()
-                         and not (base/d).is_junction() and (base/d).resolve() != exclude
-                         and not (base/d/"pyvenv.cfg").exists())
+        dirs[:] = _scan_dirs(base, dirs, exclude)
         paths = {name: (base/name).relative_to(root).as_posix() for name in dirs + names}
-        if repo and paths:
-            skip = set(git(root, "check-ignore", "--no-index", "-z", "--stdin",
-                           stdin="\0".join(paths.values()) + "\0").split("\0"))
-        else:
-            skip = {rel for rel in paths.values() if ignored(rel)}
+        skip = {rel for rel in paths.values() if ignored(rel)}
         dirs[:] = [d for d in dirs if paths[d] not in skip]
         for name in sorted(names):
-            path = base / name
-            if (paths[name] in skip or path.is_symlink() or not path.is_file()
-                    or name.lower() == ".git" or name.lower().startswith(".env") or name.lower() in {
-                        "config.local.json", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"}
-                    or path.suffix.lower() in {".pem", ".key", ".pfx", ".p12"}):
+            if paths[name] not in skip:
+                yield paths[name]
+
+
+def files(root, limit, exclude, hashes=None):
+    repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
+    # 父仓库可能忽略整个目标目录，此时只解释目标内部的忽略规则。
+    if repo and git(root, "check-ignore", "--no-index", "."):
+        repo = False
+    paths = _git_paths(root, exclude) if repo else _local_paths(root, limit, exclude)
+    base = Path(root)
+    for rel in paths:
+        path = base / rel
+        name = path.name
+        if (path.is_symlink() or not path.is_file()
+                or name.lower() == ".git" or name.lower().startswith(".env") or name.lower() in {
+                    "config.local.json", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"}
+                or path.suffix.lower() in {".pem", ".key", ".pfx", ".p12"}):
+            continue
+        try:
+            if path.stat().st_size > limit:
                 continue
-            try:
-                if path.stat().st_size > limit:
-                    continue
-                raw = path.read_bytes()
-                if b"\0" not in raw:
-                    text = raw.decode("utf-8-sig")
-                    if hashes is not None:
-                        hashes[paths[name]] = hashlib.sha256(raw).hexdigest()
-                    yield paths[name], text
-            except (OSError, UnicodeError):
-                continue
+            raw = path.read_bytes()
+            if b"\0" not in raw:
+                text = raw.decode("utf-8-sig")
+                if hashes is not None:
+                    hashes[rel] = hashlib.sha256(raw).hexdigest()
+                yield rel, text
+        except (OSError, UnicodeError):
+            continue
 
 
 def parse_manifest(rel, text, p):

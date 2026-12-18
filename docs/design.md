@@ -18,7 +18,7 @@
 
 ## 1. scan 侦察
 
-遍历 UTF-8 文本文件，跳过构建目录、依赖、虚拟环境、链接、常见密钥文件和超过 `max_file_bytes` 的文件。Git 仓库使用 `git check-ignore`，无 Git 或父仓库已忽略整个目标时在目录内简化匹配。按扩展名统计文件数和行数，读取 HEAD、工作区状态和去除 URL 凭据的远端。统计值只覆盖纳入扫描的文本。
+遍历 UTF-8 文本文件，跳过构建目录、依赖、虚拟环境、链接、常见密钥文件和超过 `max_file_bytes` 的文件。Git 仓库按目录层级把同一层的路径分批交给 `git check-ignore`（每批最多 1024 条或 256 KB），被忽略的目录不进入，输出仍保持原来的深度优先顺序，无 Git 或父仓库已忽略整个目标时在目录内简化匹配。按扩展名统计文件数和行数，读取 HEAD、工作区状态和去除 URL 凭据的远端。统计值只覆盖纳入扫描的文本。
 
 识别 requirements 清单、pyproject 的项目、构建、可选和 Poetry 依赖、npm 各类依赖、Cargo 依赖与工作区、Go require 块。读取常见入口、脚本、测试线索和许可证。通过 contributes、manifest_version、minAppVersion、plugin.json 或 SKILL.md 识别 VS Code、Chrome、Obsidian 和 Claude Code。解析失败进 warnings，其他文件继续。
 
