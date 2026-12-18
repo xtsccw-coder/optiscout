@@ -85,9 +85,10 @@ class BackendTests(LocalCase):
                 lock.release()
         def worker():
             with serial(self.work / "stamp", .06, 2, Mutex):
-                events.append(("start", time.monotonic()))
+                # monotonic 在 Windows 上约 15 ms 一跳，测 60 ms 间隔会误判，改用高精度计时。
+                events.append(("start", time.perf_counter()))
                 time.sleep(.02)
-                events.append(("end", time.monotonic()))
+                events.append(("end", time.perf_counter()))
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(lambda _: worker(), range(2)))
         self.assertEqual([e[0] for e in events], ["start", "end", "start", "end"])
