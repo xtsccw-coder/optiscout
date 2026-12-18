@@ -627,6 +627,17 @@ class Improvement:
                 path = fs_path(self.wt) / name
                 if name.endswith("/") and path.is_dir() and not any(path.iterdir()):
                     path.rmdir()
+            if no_change and experiment and s["best_commit"] != s["baseline_head"]:
+                # 已有保留的改进时，执行者判断不必再改就是收敛：拿最佳提交去验证和审查，不能把成果判成失败。
+                if s["final_commit"] != s["best_commit"]:
+                    raise ValueError("最佳提交与当前提交不一致，停止收尾") from exc
+                note = "执行者认为已无可继续改进，提前结束实验"
+                row.update(reason=note, early_stop=note)
+                s["early_stop_reason"] = note
+                s["scope"], s["diff_sha256"], _ = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
+                s.update(phase="verify", tree_digest=digest(strict_snapshot(self.wt)))
+                self.checkpoint(note, "early_stop")
+                return
             if no_change and reply.text.strip() and row.get("attempt"):
                 # 执行者主动不改时，把它的理由带进结论，懒人才知道该不该重新定方案。
                 said = row["attempt"].rstrip("。.!！?？；; ")
@@ -765,9 +776,11 @@ class Improvement:
         if (new_tree != old_tree or head(self.wt) != new_tip or status(self.wt)
                 or new_sha != old_sha or new_checked != old_checked):
             raise ValueError("整理提交后树对象或差异指纹不一致，已停止")
+        # 记下整理前的提交和树：指标、Guard 是在整理前测的，审查员要能看出结果同样适用于最终提交。
         s.update(final_commit=new_tip, best_commit=new_tip,
                  tree_digest=digest(strict_snapshot(self.wt)),
-                 scope=new_checked, diff_sha256=new_sha)
+                 scope=new_checked, diff_sha256=new_sha,
+                 squashed=dict(source=tip, tree=old_tree))
         self.checkpoint("已将保留改动整理为单个提交，准备最终验证", "commit_squashed")
 
     def verify(self):

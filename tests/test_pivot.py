@@ -207,6 +207,40 @@ class PivotTests(ImproveCase):
         self.assertIn("请重新定方案", s["summary"])
         self.assertEqual(s["rounds"][-1]["reason"], "执行者没有产生可验证的改动")
 
+    def test_10_declines_after_kept_improvement_converges(self):
+        # 真实联调 003-C10：第 1 轮达标，第 2 轮执行者说已经做完、不再改，应带着第 1 轮成果去验证和审查
+        self.cfg["improve"].update(max_rounds=8, pivot_after=3, stop_after=3)
+        self.create(
+            files=["score"],
+            allowed_scope=["score"],
+            metric=self._metric_spec(direction="max", min_delta=5.0),
+            verify_commands=['python -c "assert float(open(\'score\').read()) >= 20"'],
+        )
+        self.script["executor"] = ["本轮尝试：合并同层检查\n- 改了哪些文件：score",
+                                   "本轮尝试：确认已实现同层批量检查，保留上一轮成果，未重复修改。"]
+        self.edits = [{"score": "25"}, {}]
+        s = self.execute()
+        self.assertEqual(s["status"], "done", s["summary"])
+        self.assertEqual(self.calls, ["executor", "executor", "reviewer"])
+        self.assertEqual(len(s["rounds"]), 3)  # 基线 + 达标轮 + 收敛轮
+        self.assertTrue(s["rounds"][1]["kept"])
+        last = s["rounds"][2]
+        self.assertFalse(last["kept"])
+        self.assertEqual(last["reason"], "执行者认为已无可继续改进，提前结束实验")
+        self.assertEqual(last["early_stop"], last["reason"])
+        self.assertIn("确认已实现同层批量检查", last["attempt"])
+        self.assertEqual(s["best_value"], 25.0)
+        self.assertEqual(git(self.wt, "show", "HEAD:score").strip(), "25")
+        self.assertTrue(s["adopt_cmd"])
+        md = (self.wt.parent / "evidence.md").read_text("utf8")
+        self.assertIn("执行者认为已无可继续改进，提前结束实验", md)
+        # 指标是在整理前的提交上测的，证据要写明整理前后树对象一致
+        self.assertNotEqual(s["squashed"]["source"], s["final_commit"])
+        self.assertEqual(s["squashed"]["source"], s["rounds"][1]["commit"])
+        self.assertEqual(s["squashed"]["tree"], git(self.wt, "rev-parse", "HEAD^{tree}"))
+        self.assertIn("单提交整理　由 " + s["squashed"]["source"][:12], md)
+        self.assertIn("指标和 Guard 在整理前测得", md)
+
     def test_3_give_up_after_double_pivot_after(self):
         self.cfg["improve"].update(max_rounds=8, pivot_after=3, stop_after=3)
         self.create(

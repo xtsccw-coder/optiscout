@@ -71,6 +71,10 @@ def markdown(s):
     meta += [("final_commit", "当前提交"), ("diff_sha256", "差异指纹")]
     for key, label in meta:
         lines.append(f"- {label}　{text(s.get(key))}")
+    if squashed := s.get("squashed"):
+        lines.append(f"- 单提交整理　由 {text(str(squashed.get('source', ''))[:12])} 整理而来，"
+                     f"树对象 {text(str(squashed.get('tree', ''))[:12])} 不变；"
+                     "指标和 Guard 在整理前测得，结果同样适用于当前提交")
     if cleaned:
         lines.append("- 工作树状态　已清理")
     lines.append(f"- 共 {len(s['calls'])} 次调用，输入 {s['budget']['input_chars_used']} 字符，累计用时 {s['elapsed_seconds']} 秒")
