@@ -215,6 +215,11 @@ def _action_blocked(plan, doc):
 
 
 def improvements(folder, *, plans=None):
+    if plans is None:
+        # 报告和证据刷新也必须按当前任务书重算操作门禁。否则任务书
+        # 在改进完成后失效时，磁盘里的旧报告可能暂时保留续跑或采纳命令。
+        from .plan import list_plans
+        plans = list_plans(folder)
     by_id = {plan["id"]: plan for plan in plans} if plans is not None else None
     rows = []
     for p in improvement_paths(Path(folder)):

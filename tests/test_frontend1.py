@@ -14,7 +14,7 @@ from optiscout import differential
 from optiscout.common import ROOT, read, save
 from optiscout.improve import adopt, discard
 from optiscout.plan import reject_plan
-from optiscout.records import load_run_state
+from optiscout.records import load_run_state, improvements
 from optiscout.webui import PanelServer, read_text, run_view
 from test_improve import ImproveCase
 
@@ -224,6 +224,10 @@ class Frontend1Tests(ImproveCase):
                 bundle = load_run_state(self.folder)
                 view = run_view(self.cfg, self.folder)
                 self.assertEqual(view["plans"][0]["status"], "stale")
+                direct = improvements(self.folder)[0]
+                self.assertFalse(direct["resume_cmd"])
+                self.assertFalse(direct["adopt_cmd"])
+                self.assertIn("重新定方案", direct["action_blocked"])
                 for data in (bundle, bundle["report"], view, view["report"]):
                     row = data["improvements"][0]
                     self.assertFalse(row["resume_cmd"])
