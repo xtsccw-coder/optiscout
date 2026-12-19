@@ -1,0 +1,36 @@
+{
+  "name": "demo_project",
+  "languages": {
+    "Python": {
+      "files": 1,
+      "lines": 37
+    },
+    "TOML": {
+      "files": 1,
+      "lines": 5
+    }
+  },
+  "files": 2,
+  "lines": 42,
+  "dependencies": [],
+  "entries": [
+    "main.py"
+  ],
+  "file_hashes": {
+    "main.py": "44ccfe2137a07f510f494b4addd69b2abe6d64849f26bea8571219ca1a6c90b2",
+    "pyproject.toml": "6afad315cb58f365357b09d16f0c9831657d53cbe8e5a3529591972bb3ca9ecc"
+  },
+  "project_key": "0000000000000001",
+  "plugins": [],
+  "tests": [
+    "python -m pytest"
+  ],
+  "license": "MIT",
+  "warnings": [],
+  "git": {
+    "head": "0000000000000000000000000000000000000000",
+    "dirty": false,
+    "remotes": []
+  },
+  "schema_version": 1
+}

@@ -267,6 +267,14 @@ class RoleModelAndMergeCallTests(LocalCase):
         bad["role_options"] = {"scout": {"model": ""}}
         with self.assertRaises(ValueError):
             validate_config(bad)
+        bad = copy.deepcopy(default_cfg)
+        bad["role_options"] = {"scout": {"max_output_tokens": 0}}
+        with self.assertRaises(ValueError):
+            validate_config(bad)
+        bad = copy.deepcopy(default_cfg)
+        bad["backends"]["magpie"]["max_output_tokens"] = 0
+        with self.assertRaises(ValueError):
+            validate_config(bad)
 
         if os.name == "nt":
             exe = self.put("agy.exe", "stub")

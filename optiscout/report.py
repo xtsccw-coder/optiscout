@@ -4,7 +4,7 @@ import re
 from .privacy import detect_secret, redact, safe_data, valid_url
 from .records import improvements
 from .scan import stable_key
-from .scout import license_note, maintenance
+from .scout import has_assessment, license_note, maintenance
 
 LABELS = dict(replace_with_library="改用现成库", adapt_implementation="借鉴实现",
               write_ourselves="自行实现", no_action="暂不处理")
@@ -78,8 +78,13 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
         evidence = c.get("evidence")
         secret = c.get("secret_type") or detect_secret(evidence)
         status = "verified" if not secret and c["status"] == card.get("status") == "verified" else "unverified"
+        assessment_issues = []
+        if status == "verified" and verdict != "no_action" and not has_assessment(card):
+            status = "unverified"
+            assessment_issues.append("问题、收益或代价尚未说明，暂不推荐")
         counts[status] += 1
-        counts[verdict] += 1
+        if status == "verified":
+            counts[verdict] += 1
         sources = [reference_view(r, profile.get("license")) for r in card.get("refs", [])]
         target_queries = queries_by_target.get(cid, [])
         search_skipped = None
@@ -98,7 +103,7 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
                    evidence=f"[疑似密钥:{secret}]" if secret else evidence, verify=c.get("verify") or "manual",
                    problem=card.get("problem") or impact.get("reason") or "待确认",
                    expected_gain=card.get("expected_gain") or "待确认", cost=card.get("cost") or "待确认",
-                   reason=card.get("reason") or "待确认", issues=c.get("issues", []) + card.get("issues", []),
+                   reason=card.get("reason") or "待确认", issues=c.get("issues", []) + card.get("issues", []) + assessment_issues,
                    stable_key=c.get("stable_key") or card.get("stable_key") or stable_key(c), refs=sources,
                    has_gpl_warning=any(r["license_level"] == "danger" for r in sources),
                    search_skipped_reason=search_skipped,
@@ -157,7 +162,7 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
             f"共 {len(rows)} 条记录，暂无已核实且值得立即处理的改进。"
         )
     fields = ("name", "files", "lines", "license", "languages", "plugins", "entries", "tests",
-              "git", "baseline", "project_key")
+              "git", "baseline", "project_key", "excerpt_coverage")
     view = {key: profile.get(key) for key in fields}
     view["baseline"] = view.get("baseline") or []
     data = safe_data(dict(schema_version=1, count=len(rows), summary=summary, counts=counts, profile=view,
@@ -169,16 +174,16 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
     return data
 
 
-def attach_improvements(data, folder):
+def attach_improvements(data, folder, *, rows=None):
     marker = "\n## 改进与交叉审查\n"
     md = data["markdown"].partition(marker)[0]
-    rows = data["improvements"] = safe_data(improvements(folder))
+    rows = data["improvements"] = safe_data(improvements(folder) if rows is None else rows)
     if rows:
         md += marker
     for row in rows:
         cleaned = bool(row.get("worktree_cleaned")) or row.get("status") == "discarded"
         md += "\n### " + text(row["plan_id"]) + "\n\n"
-        md += "- 结论　" + text(row.get("summary")) + "\n"
+        md += "- 结论　" + text(row.get("action_blocked") or row.get("summary")) + "\n"
         rounds = row.get("rounds") if isinstance(row.get("rounds"), list) else []
         attempts = [r for r in rounds if isinstance(r, dict) and r.get("attempt")]
         if attempts:
@@ -280,6 +285,9 @@ def render(data, dep_count):
         "", f"Git 基线 {text(git.get('head') or '无')} · 工作区 " +
         {True: "有未提交改动", False: "干净", None: "未知"}[git.get("dirty")],
     ]
+    if coverage := profile.get("excerpt_coverage"):
+        profile_lines.append(f"源码输入　{coverage['files']}/{coverage['total']} 个文件含正文摘录，"
+                             f"另有 {coverage['indexed_only']} 个仅列路径，合计 {coverage['chars']} 字符。")
     for b in profile["baseline"]:
         profile_lines += ["", f"- {text(b['kind'])} 基线 " + ("通过" if b["ok"] else "超时" if b.get("timed_out") else "失败")
                           + f"，耗时 {b.get('seconds', '未知')} 秒"]

@@ -8,10 +8,13 @@ import threading
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest.mock import patch
 
+from optiscout import differential
 from optiscout.common import ROOT, read, save
 from optiscout.improve import adopt, discard
 from optiscout.plan import reject_plan
+from optiscout.records import load_run_state
 from optiscout.webui import PanelServer, read_text, run_view
 from test_improve import ImproveCase
 
@@ -109,6 +112,7 @@ vm.runInNewContext(code, sandbox, { filename: payload.appJs });
     await new Promise((r) => setImmediate(r));
   }
   process.stdout.write(JSON.stringify({
+    tabs: elements["#tabs"].innerHTML,
     banner: elements["#banner"].innerHTML,
     view: elements["#view"].innerHTML,
   }));
@@ -148,6 +152,103 @@ class Frontend1Tests(ImproveCase):
             return resp.status, resp.read().decode("utf-8", "replace")
         finally:
             conn.close()
+
+    @unittest.skipUnless(shutil.which("node"), "需要本机 node 校验面板")
+    def test_pending_patrol_banner(self):
+        view = run_view(self.cfg, self.folder)
+        view["patrol"].update(available=True, patrol_state="done", pending_count=3)
+        self.assertIn("3 条建议待提醒", _render_in_node(view, tab="patrol")["view"])
+        view["patrol"]["pending_count"] = 0
+        self.assertNotIn("条建议待提醒", _render_in_node(view, tab="patrol")["view"])
+
+    @unittest.skipUnless(shutil.which("node"), "需要本机 node 校验面板")
+    def test_missing_comparison_is_visible_before_approval(self):
+        self.create(approve=False, comparison_reason="依赖全局缓存")
+        html = _render_in_node(run_view(self.cfg, self.folder))["view"]
+        self.assertIn("未做原版对照", html)
+        self.assertIn("依赖全局缓存", html)
+        self.assertNotIn("看输入", html)
+
+    @unittest.skipUnless(shutil.which("node"), "需要本机 node 校验面板")
+    def test_comparison_display_and_reverted_baseline(self):
+        self.create(approve=False, python_compare=dict(module="main", function="unique",
+                                                       inputs=[[[3, 2, 3]], [[]]]))
+        view = run_view(self.cfg, self.folder)
+        pending = _render_in_node(view)["view"]
+        self.assertIn("看输入", pending)
+        self.assertIn("原版对照", pending)
+        self.assertIn("列表最长 4097 项", pending)
+        self.assertIn("不能据此认定提速", pending)
+        view["improvements"] = [dict(status="failed", plan_id=self.pid, summary="原版对照发现差异",
+                                     verification="已回退，仅原版通过验证", rounds=[
+                                         dict(round=0, kept=True, comparison=dict(status="baseline", count=10, exceptions=3,
+                                             max_lengths={"list": 4097, "str": 8}, normal_max_lengths={"list": 3, "str": 0})),
+                                         dict(round=1, kept=False, reason="第 2 组发现差异")])]
+        html = _render_in_node(view)["view"]
+        self.assertIn("仅原版通过验证", html)
+        self.assertIn("3 组异常", html)
+        self.assertIn("正常返回的列表输入最长 3 项", html)
+        self.assertIn("正常返回的文本输入最长 0 个字符", html)
+        self.assertIn("Longest successful input: 3 list items", _render_in_node(view, lang="en")["view"])
+        self.assertIn("未送审", html)
+        self.assertIn("第 2 组发现差异", html)
+        self.assertNotIn("确认采纳合并", html)
+
+    def test_failed_log_links_only_to_existing_check(self):
+        self.create(verify_commands=['python -c "exit(1)"'])
+        self.cfg["improve"]["max_rework"] = 0
+        self.assertEqual(self.execute()["status"], "failed")
+        view = run_view(self.cfg, self.folder)
+        rel = f"improve/{self.pid}/check-001.txt"
+        self.assertEqual(view["improvements"][0]["failed_log"], rel)
+        if shutil.which("node"):
+            html = _render_in_node(view)["view"]
+            self.assertIn("看失败日志", html)
+            self.assertIn(f'data-path="{rel}"', html)
+        path = self.wt.parent / "evidence.json"
+        record = read(path)
+        record["checks"][0]["output"] = "../../log.txt"
+        save(path, **record)
+        self.assertIsNone(run_view(self.cfg, self.folder)["improvements"][0]["failed_log"])
+
+    def test_outdated_comparison_never_offers_resume_or_adoption(self):
+        self.create(python_compare=dict(module="main", function="unique", inputs=[[[3, 2, 3]], [[]]]))
+        self.edits = [{"main.py": "def unique(values):\n    return list(dict.fromkeys(values))\n"}]
+        for stage, command in (("partial", "resume_cmd"), ("done", "adopt_cmd")):
+            result = self.execute(max_calls=0) if stage == "partial" else self.execute()
+            self.assertEqual(result["status"], stage, result["summary"])
+            self.assertTrue(result[command])
+            evidence = self.wt.parent / "evidence.json"
+            previous = evidence.read_bytes()
+            with patch.object(differential, "VERSION", "future"):
+                bundle = load_run_state(self.folder)
+                view = run_view(self.cfg, self.folder)
+                self.assertEqual(view["plans"][0]["status"], "stale")
+                for data in (bundle, bundle["report"], view, view["report"]):
+                    row = data["improvements"][0]
+                    self.assertFalse(row["resume_cmd"])
+                    self.assertFalse(row["adopt_cmd"])
+                    self.assertTrue(row["discard_cmd"])
+                    self.assertIn("重新定方案", row["action_blocked"])
+                self.assertNotIn("optiscout adopt ", view["report"]["markdown"])
+                self.assertNotIn("optiscout improve ", view["report"]["markdown"])
+                self.assertTrue(view["improvements"][0]["evidence_file"])
+                if shutil.which("node"):
+                    rendered = _render_in_node(view)
+                    self.assertNotIn("去验收", rendered["banner"])
+                    self.assertNotIn("确认采纳合并", rendered["view"])
+                    self.assertNotIn("继续改进", rendered["view"])
+                    self.assertIn("重新定方案", rendered["view"])
+                    self.assertIn("放弃并清理", rendered["view"])
+                with self.assertRaisesRegex(ValueError, "重新定方案") as error:
+                    self.execute()
+                self.assertNotIn("optiscout approve", str(error.exception))
+            self.assertEqual(evidence.read_bytes(), previous)
+            self.assertTrue(run_view(self.cfg, self.folder)["improvements"][0][command])
+        reject_plan(self.folder, self.pid, "先暂停")
+        view = run_view(self.cfg, self.folder)
+        self.assertFalse(view["improvements"][0]["adopt_cmd"])
+        self.assertIn("驳回", view["improvements"][0]["action_blocked"])
 
     def test_evidence_file_exposed_and_readable_before_and_after_cleanup(self):
         self.create(
@@ -206,12 +307,12 @@ class Frontend1Tests(ImproveCase):
         # 1) 先跑完并采纳一份“已采纳并已清理”
         p_adopted_clean = self.create(
             title="已采纳并清理示例",
-            files=["main.py"],
-            allowed_scope=["main.py"],
+            files=["other.txt"],
+            allowed_scope=["other.txt"],
             verify_commands=['python -c "print(1)"'],
             command_notes={"verify_commands": ["检查主入口输出"]},
         )
-        self.edits = [{"main.py": "print('adopted-clean')\n"}]
+        self.edits = [{"other.txt": "adopted-clean\n"}]
         self.execute()
         adopt(self.folder, p_adopted_clean["id"])
         discard(self.folder, p_adopted_clean["id"])
@@ -355,6 +456,12 @@ class Frontend1Tests(ImproveCase):
 
         # 顶部横幅：只算真正待审批的 1 份，绝不把已采纳（HEAD 漂移导致 raw plan stale）误报为待审批/失效
         self.assertIn("有待审批的改进方案（1）", banner)
+        self.assertIn("去验收", banner)
+        self.assertIn("4 待处理", rendered["tabs"])
+        self.assertLess(html.index("确认采纳合并"), html.index("继续改进"))
+        self.assertLess(html.index("继续改进"), html.index(p_pending["id"]))
+        self.assertIn("续跑命令已调高上限", html)
+        self.assertNotIn('<p class="imp-summary">已快进合并', html)
         self.assertNotIn("有失效需修复的方案", banner)
 
         # 2.1 流程条 5 步 + 终止态

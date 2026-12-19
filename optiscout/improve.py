@@ -11,10 +11,11 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from . import benchmark, differential
 from .backends import Backend
 from .budget import BudgetController, BudgetExceeded
 from .common import (check_path, config, digest, number, prompt, read, resolve_role,
-                     validate_improve_roles, write_lock)
+                     save, validate_improve_roles, write_lock)
 from .evidence import directory, plain, publish, result
 from .plan import _digest, _folder, _id, _ledger, _load, _state, measurement_issues, verify_plan_approval
 from .privacy import redact, safe_data
@@ -52,6 +53,8 @@ def archive_calls(source, destination, sequence):
 def approved(folder, pid, root):
     ok, reason = verify_plan_approval(folder, pid)
     if not ok:
+        if "重新侦察" in reason or "基线不一致" in reason or "重新定方案" in reason:
+            raise ValueError(reason)
         next_cmd = f'optiscout approve "{folder}" {pid}'
         if "漂移" in reason or "修改" in reason:
             next_cmd = f'optiscout plan "{folder}"，再运行 optiscout approve "{folder}" 新编号'
@@ -362,6 +365,46 @@ def _meets_threshold(delta, threshold):
     return delta > 0 and (delta >= threshold or math.isclose(delta, threshold, rel_tol=1e-12))
 
 
+def _original_results(path, state, spec):
+    """断点不向模型提供原版答卷。核对本地文件、原提交、计划及第 0 轮指纹。"""
+    try:
+        data = read(plain(path / "comparison-baseline.json"))
+        original = next(c for c in state["checks"] if c["kind"] in ("metric", "comparison") and c["ok"]
+                        and c["commit"] == state["baseline_head"])
+        info = original["comparison"]
+        if (data["baseline_head"] == state["baseline_head"] and data["content_digest"] == state["content_digest"]
+                and info["status"] == "baseline" and info["count"] == len(data["rows"]) == spec["count"]
+                and data["inputs_sha256"] == info["inputs_sha256"] == spec["inputs_sha256"]
+                and digest(data["rows"]) == info["results_sha256"]):
+            return data["rows"]
+    except (StopIteration, OSError, KeyError, TypeError, ValueError):
+        pass
+    raise ValueError("原版对照记录缺失或与获批基线不符，已停止。请核对现场并重新定方案")
+
+
+def _require_comparison(path, wt, state, doc):
+    """只接受最终改动对应的对照证据，允许整理提交时提交号变化、树对象不变。"""
+    if not (spec := doc.get("comparison")):
+        return
+    metric = doc.get("metric")
+    kind = "metric" if metric else "comparison"
+    original = _original_results(path, state, spec)
+    tip = state["final_commit"]
+    tree = git(wt, "rev-parse", tip + "^{tree}")
+    keep = next((r for r in reversed(state["rounds"]) if r["kept"] and r["round"] > 0), None)
+    squashed = state.get("squashed") or {}
+    if keep and (keep["commit"] == tip or (keep["commit"] == squashed.get("source") and tree == squashed.get("tree"))):
+        for check in state["checks"]:
+            info = check.get("comparison") or {}
+            if (check["kind"] == kind and check["ok"] and check["commit"] == keep["commit"]
+                    and (not metric or check["command"] == metric["command"]) and info.get("status") == "matched"
+                    and info.get("tree") == tree and info.get("count") == spec["count"]
+                    and info.get("inputs_sha256") == spec["inputs_sha256"]
+                    and info.get("results_sha256") == digest(original) and info.get("differences") == 0):
+                return
+    raise ValueError("最终改动缺少匹配的原版对照证据，不能采纳")
+
+
 class Improvement:
     def __init__(self, folder, root, doc, md, cfg, budget, on_event):
         self.folder, self.root, self.doc, self.md = folder, root, doc, md
@@ -369,6 +412,8 @@ class Improvement:
         self.wt = plain(self.path / "worktree")
         self.cfg, self.opts, self.budget = cfg, settings(cfg), budget
         self.metric, self.on_event = doc.get("metric"), on_event
+        self.comparison = doc.get("comparison")
+        self.has_baseline = bool(self.metric or self.comparison)
         self.start = time.monotonic()
         self.roles = {role: resolve_role(cfg, role) for role in ("executor", "reviewer")}
         self.identity = {role: [name, opts.get("model")] for role, (name, opts) in self.roles.items()}
@@ -392,6 +437,11 @@ class Improvement:
                 checked, sha, _ = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
                 if sha != s.get("diff_sha256") or checked != s.get("scope"):
                     raise ValueError("断点与实际差异不一致，请人工核对工作树")
+            if self.comparison:
+                if s["phase"] in ("review", "done"):
+                    _require_comparison(self.path, self.wt, s, self.doc)
+                elif s["phase"] != "baseline" or s["checks"]:
+                    _original_results(self.path, s, self.comparison)
             self.budget.calls_used = s["budget"]["calls_used"]
             self.budget.input_chars_used = s["budget"]["input_chars_used"]
             self.start -= s["elapsed_seconds"]
@@ -411,7 +461,7 @@ class Improvement:
         self.s = dict(plan_id=self.doc["id"], content_digest=self.doc["content_digest"], roles=self.identity,
                       baseline_head=base, branch=branch, worktree=str(self.wt), final_commit=base,
                       git_dir=str(Path(git(self.wt, "rev-parse", "--absolute-git-dir")).resolve()), best_commit=base,
-                      phase="baseline" if self.metric else "execute", status="running",
+                      phase="baseline" if self.has_baseline else "execute", status="running",
                       max_rounds=self.opts["max_rounds"] if self.metric else 1, reworks=0, stalled=0,
                       pivoted=False, pivot_pending=False,
                       rounds=[], checks=[], reviews=[], calls=[], warnings=warnings, verification="待验证",
@@ -523,12 +573,63 @@ class Improvement:
             call["seconds"] = round(time.monotonic() - start, 3)
         call["ok"] = reply.ok
         if not reply.ok:
-            if "额度" in reply.error and not changed:
+            if (reply.account_issue or "额度" in reply.error) and not changed:
                 s["phase"] = "execute" if role == "executor" else "review"
                 s["budget_reason"] = "backend"
                 raise BudgetExceeded(reply.error)
             raise ValueError(reply.error or "模型调用失败，已保留现场")
         return reply, changed
+
+    def check_candidate(self):
+        """有性能指标时把对照结果记在同次测量里，单独换库时只比较行为。"""
+        if self.metric:
+            return self.command("metric", self.metric["command"])
+        s = self.s
+        for saved in s["checks"]:
+            if saved["kind"] == "comparison" and saved["commit"] == s["final_commit"]:
+                return saved
+        row = dict(kind="comparison", index=0, command=differential.note(self.comparison),
+                   output=f"check-{len(s['checks']) + 1:03}.txt", summary="", seconds=0,
+                   exit_code=None, timed_out=False, ok=True, commit=s["final_commit"])
+        plain(self.path / row["output"]).write_text("", encoding="utf8")
+        self.compare(row)
+        s["checks"].append(row)
+        self.checkpoint(row["summary"], "check_done")
+        return row
+
+    def compare(self, row):
+        spec = self.comparison
+        s = self.s
+        first = s["phase"] == "baseline" and s["final_commit"] == s["baseline_head"]
+        baseline = None if first else _original_results(self.path, s, spec)
+        self.checkpoint(f"正在运行 {spec['count']} 组原版对照", "comparison_start")
+        start = time.monotonic()
+        with tempfile.TemporaryDirectory(dir=self.folder.parent, prefix=".compare-") as cache, self.guard("command"):
+            info, rows = differential.compare(spec, self.wt, local_env(cache),
+                                              self.remaining(self.opts["command_timeout"]), baseline)
+        info["seconds"] = round(time.monotonic() - start, 3)
+        info["tree"] = git(self.wt, "rev-parse", s["final_commit"] + "^{tree}")
+        row["comparison"] = info
+        row["seconds"] = round(row["seconds"] + info["seconds"], 3)
+        if first and info["status"] == "baseline":
+            save(plain(self.path / "comparison-baseline.json"), rows=rows, baseline_head=s["baseline_head"],
+                 content_digest=s["content_digest"], inputs_sha256=spec["inputs_sha256"])
+            note = f"原版对照已记录 {info['count']} 组稳定结果"
+            if info["exceptions"]:
+                note += f"，其中 {info['exceptions']} 组抛出异常，只比较异常类型"
+            if coverage := differential.coverage_note(info):
+                note += "。" + coverage
+        elif not first and info["status"] == "matched":
+            note = differential.matched_note(info)
+        else:
+            note = info["reason"]
+            row["ok"] = False
+            row.pop("value", None)
+        row["summary"] = (row["summary"][-1200:] + "\n" + note).strip()
+        with plain(self.path / row["output"]).open("a", encoding="utf8") as stream:
+            stream.write("\n" + note + "\n")
+            if not row["ok"] and (replay := differential.replay_input(spec, info)):
+                stream.write(replay + "\n")
 
     def command(self, kind, cmd, index=0):
         # 同一提交上已经完成的检查可复用，避免多命令中途被打断时重跑前几条。
@@ -552,9 +653,14 @@ class Improvement:
         self.s["tree_digest"] = digest(strict_snapshot(self.wt))
         if kind == "metric" and row["ok"]:
             try:
-                row["value"] = measure(self.metric, proc.stdout, self.wt, self.remaining(timeout))
+                if self.metric.get("sampling") == benchmark.SAMPLING:
+                    row.update(benchmark.timing_result(proc.stdout))
+                else:
+                    row["value"] = measure(self.metric, proc.stdout, self.wt, self.remaining(timeout))
             except (KeyError, IndexError, TypeError, ValueError, OverflowError):
                 row.update(ok=False, summary="未能提取有效指标。" + row["summary"])
+            if row["ok"] and self.comparison:
+                self.compare(row)
         self.s["checks"].append(row)
         label = {"metric": "指标", "guard": "Guard", "verify": "验证"}[kind]
         outcome = "通过" if row["ok"] else "超时" if row["timed_out"] else "失败"
@@ -585,7 +691,7 @@ class Improvement:
         s.pop("pivot_stalled", None)
         check_location(self.root, self.wt, s)
         base = s["final_commit"]
-        row = dict(round=len(s["rounds"]) + (0 if self.metric else 1), parent=base, branch=s["branch"], metric=None,
+        row = dict(round=len(s["rounds"]) + (0 if self.has_baseline else 1), parent=base, branch=s["branch"], metric=None,
                    experiment=experiment, kept=False)
         if pivot_applied:
             # 换思路标在真正执行新策略的这一轮；触发轮另有 row["pivot"] 说明。
@@ -650,7 +756,7 @@ class Improvement:
         s.update(final_commit=tip, tree_digest=digest(strict_snapshot(self.wt)))
         row.update(commit=tip, scope=checked)
         s["scope"], s["diff_sha256"], _ = final_diff(self.wt, self.doc, self.opts, tip)
-        if self.metric:
+        if self.has_baseline:
             s.update(phase="measure", pending=row)
         else:
             row.update(kept=True, reason="范围通过，进入验证")
@@ -659,23 +765,42 @@ class Improvement:
         self.checkpoint("已提交本轮改动，等待检查", "round_committed")
 
     def experiment(self):
-        s, metric = self.s, self.metric
+        s, metric = self.s, self.metric or {}
         row = s["pending"]
         guards = [self.command("guard", cmd, i) for i, cmd in enumerate(metric.get("guards", []))]
         guard_ok = all(c["ok"] for c in guards)
-        test = self.command("metric", metric["command"]) if guard_ok else {}
-        value = test.get("value")
+        test = self.check_candidate() if guard_ok else {}
+        value = test.get("value") if test.get("ok") else None
         reason = "指标提取或命令失败" if guard_ok else "Guard 未通过"
-        keep = False
+        info = test.get("comparison")
+        if info:
+            row["comparison"] = info
+        if info and info["status"] != "matched":
+            value = None
+            reason = info["reason"] + f"（见 {test['output']}）"
+        elif guard_ok and value is None and metric.get("sampling") == benchmark.SAMPLING:
+            reason = benchmark.timing_failure(test) + f"（见 {test['output']}）"
+        keep = bool(not metric and info and info["status"] == "matched" and test["ok"])
+        if keep:
+            reason = "原版对照一致，进入独立验证"
         if value is not None:
             direction = 1 if metric["direction"] == "max" else -1
             delta = (value - s["best_value"]) * direction
             threshold = metric.get("min_delta", 0)
+            if metric.get("sampling") == benchmark.SAMPLING:
+                threshold = benchmark.timing_threshold(s["best_value"], s["best_mad_ms"], test["mad_ms"])
+                row.update(mad_ms=test["mad_ms"], required_delta_ms=threshold)
             if row["experiment"]:
                 keep = _meets_threshold(delta, threshold)
                 reason = "改善达标" if keep else "未达到改善门槛"
+                if "required_delta_ms" in row and not keep and delta > 0:
+                    reason = "计时改善未超过门槛，可能只是运行波动"
             else:
                 gain = (value - s["rounds"][0]["metric"]) * direction
+                if metric.get("sampling") == benchmark.SAMPLING:
+                    base = s["rounds"][0]
+                    threshold = benchmark.timing_threshold(base["metric"], base["mad_ms"], test["mad_ms"])
+                    row["required_delta_ms"] = threshold
                 if not _meets_threshold(gain, threshold):
                     reason = "返工后未达到基线改善门槛"
                 else:
@@ -685,8 +810,10 @@ class Improvement:
         if keep:
             # 容差内的返工可以成为下一轮起点，但不能逐轮降低历史最佳值。
             s.update(best_commit=row["commit"], stalled=0)
-            if delta > 0:
+            if value is not None and delta > 0:
                 s["best_value"] = value
+                if "mad_ms" in row:
+                    s["best_mad_ms"] = row["mad_ms"]
         else:
             check_location(self.root, self.wt, s)
             if s["best_commit"] != row["parent"] or not OID.fullmatch(s["best_commit"]):
@@ -791,12 +918,22 @@ class Improvement:
         if not all(row["ok"] for row in rows):
             s["verification"] = "失败"
         if not s.get("scope", {}).get("files") or (self.metric and s["best_commit"] == s["baseline_head"]):
+            if (self.comparison or (self.metric or {}).get("sampling") == benchmark.SAMPLING) and len(s["rounds"]) > 1:
+                if s["final_commit"] == s["baseline_head"]:
+                    s["verification"] = ("已回退，仅原版通过验证" if rows and all(r["ok"] for r in rows)
+                                         else "已回退，原版验证失败" if rows else "已回退，无改动待验收")
+                last = s["rounds"][-1]
+                note = s.get("give_up_reason", "")
+                prefix = note + "。" if note else ""
+                raise ValueError(f"{prefix}第 {last['round']} 轮已回退。{last['reason']}。"
+                                 "没有可保留的改进，请核对样例和各轮记录后再定方案。")
             if s.get("give_up_reason"):
                 raise ValueError(f"{s['give_up_reason']}；没有可保留的改进，最终验证已执行，不提供采纳")
             raise ValueError("没有可保留的改进，最终验证已执行，不提供采纳")
         if not all(row["ok"] for row in rows):
             self.rework([row for row in rows if not row["ok"]])
         else:
+            _require_comparison(self.path, self.wt, s, self.doc)
             s["phase"] = "review"
             self.checkpoint("已完成最终验证，等待交叉审查", "verification_done")
 
@@ -820,16 +957,36 @@ class Improvement:
             self.rework(verdict["issues"])
         else:
             s.update(status="done", phase="done")
-            self.checkpoint("改进已通过交叉审查，请完成人工验收后决定是否采纳。", "improve_done")
+            summary = "改进已通过交叉审查，请完成人工验收后决定是否采纳。"
+            if self.metric and self.metric.get("sampling") == benchmark.SAMPLING:
+                base = s["rounds"][0]["metric"]
+                last = next(r["metric"] for r in reversed(s["rounds"]) if r["kept"])
+                gain = 1 - last / base
+                reduction = "超过 99.9%" if gain > 0.999 else f" {gain:.1%}"
+                summary = (f"本组样例单次耗时中位数从 {benchmark.duration(base)}降至 {benchmark.duration(last)}，"
+                           f"减少{reduction}。" + summary)
+            if self.comparison:
+                summary = differential.matched_note(s["rounds"][0]["comparison"]) + "。" + summary
+            self.checkpoint(summary, "improve_done")
 
     def baseline(self):
-        row = self.command("metric", self.metric["command"])
+        row = self.check_candidate()
         if not row["ok"]:
+            if info := row.get("comparison"):
+                raise ValueError(f"基线检查未通过，未派执行者。{info['reason']}。请查看 {row['output']}。")
+            if self.metric and self.metric.get("sampling") == benchmark.SAMPLING:
+                reason = benchmark.timing_failure(row)
+                raise ValueError(f"基线检查未通过，未派执行者。{reason}。请查看 {row['output']}，核对样例后重新定方案。")
             raise ValueError("基线指标命令失败或无法提取数值，请检查计划")
-        self.s.update(best_value=row["value"], phase="execute")
-        self.s["rounds"].append(dict(round=0, metric=row["value"], kept=True,
+        self.s.update(best_value=row.get("value"), phase="execute")
+        self.s["rounds"].append(dict(round=0, metric=row.get("value"), kept=True,
                                      commit=self.s["baseline_head"], reason="基线"))
-        self.checkpoint("已记录基线指标", "baseline_done")
+        if "mad_ms" in row:
+            self.s["best_mad_ms"] = row["mad_ms"]
+            self.s["rounds"][0]["mad_ms"] = row["mad_ms"]
+        if "comparison" in row:
+            self.s["rounds"][0]["comparison"] = row["comparison"]
+        self.checkpoint("已记录基线指标" if self.metric else "已记录原版行为", "baseline_done")
 
     def run(self):
         self.prepare()
@@ -942,6 +1099,7 @@ def _deliver(folder, pid, *, merge, cfg, on_event):
             raise ValueError(replan_message(folder, pid))
         require_clean(root, wt)
         doc, _ = approved(folder, pid, root)
+        _require_comparison(path, wt, s, doc)
         verified = [c["command"] for c in s["checks"]
                     if c["kind"] == "verify" and c["commit"] == tip and c["ok"]]
         if (not s["reviews"] or s["reviews"][-1] != s["review"]

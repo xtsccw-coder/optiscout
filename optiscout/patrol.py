@@ -9,26 +9,20 @@ from .budget import BudgetController, BudgetExceeded
 from .common import ID_RE, check_path, config, digest, read, resolve_role, save, write_lock
 from .pipeline import Pipeline, RunOptions, new_run, now
 from .privacy import Sanitizer, redact, safe_data, valid_url
-from .records import extract_resume_options, list_runs, optional, report_is_ready
+from .records import extract_resume_options, list_runs, optional, patrol_state_name, record_root, report_is_ready
 from .report import reference_view, text
 from .scan import LANG, assign_id, excerpts, profile, verify
-from .scout import is_secret, license_note, project_hints, strings
-from .search import Search
-from .winutil import expand
+from .scout import QUESTIONS, has_assessment, is_secret, license_note, project_hints, strings
+from .search import Search, _repo_name
 
-QUESTIONS = ("problem", "expected_gain", "cost")
 TRACK_FIELDS = ("repo_id", "full_name", "package_name", "version", "pinned_sha", "archived",
                 "license", "last_update", "readme_hash", "etag", "readme_etag")
-
-
-def _root(cfg):
-    return check_path(Path(expand(cfg["record_root"])).resolve())
 
 
 def _project_dir(cfg, key):
     if not isinstance(key, str) or not ID_RE.fullmatch(key):
         raise ValueError("项目键无效")
-    root = _root(cfg)
+    root = record_root(cfg)
     path = check_path((root / "_projects" / key).resolve())
     if not path.is_relative_to(root):
         raise ValueError("项目记录目录越界")
@@ -48,7 +42,19 @@ def _provider(ref):
     host = urlsplit(ref["url"]).hostname
     if ref.get("kind") == "stdlib":
         return "stdlib"
-    return {"github.com": "github", "pypi.org": "pypi", "www.npmjs.com": "npm",
+    if host == "github.com":
+        name = urlsplit(ref["url"]).path.strip("/")
+        if ref.get("kind") == "article":
+            return None
+        try:
+            _repo_name(name)
+        except ValueError:
+            return None
+        if name.split("/")[0].lower() in {"topics", "orgs", "users", "collections", "settings", "features",
+                                          "marketplace", "sponsors", "explore", "search", "login", "about"}:
+            return None
+        return "github"
+    return {"pypi.org": "pypi", "www.npmjs.com": "npm",
             "npmjs.com": "npm", "registry.npmjs.org": "npm"}.get(host)
 
 
@@ -75,7 +81,7 @@ def _register(state, ref, key):
         return
     row = dict.fromkeys(TRACK_FIELDS)
     row.update(ref, provider=provider, link_safe=True, candidate_keys=[])
-    if provider == "github" and not row["full_name"]:
+    if provider == "github":
         row["full_name"] = urlsplit(row["url"]).path.strip("/")
     if provider in ("npm", "pypi") and not row["package_name"]:
         row["package_name"] = row.get("name")
@@ -112,6 +118,7 @@ def _seed(folder, prior):
     state = dict(project_key=p["project_key"], project_name=p["name"], target=read(folder / "state.json")["target"],
                  baseline_run=str(folder), candidates={}, tracked_refs={}, known_urls=set(),
                  dismissed=prior.get("dismissed", {}), reported_fingerprints=prior.get("reported_fingerprints", {}),
+                 pending_alerts=prior.get("pending_alerts", []),
                  queries=[{k: q[k] for k in ("target", "provider", "query")}
                           for q in queries if q.get("query")])
     for c in data["candidates"] + data.get("feature_gaps", []):
@@ -267,6 +274,9 @@ def _incremental(pipe, state, p, source, delta):
 def _track(search, state, source, initial, target_license=None):
     changes, refreshed, signals = [], {}, []
     for uid, old in list(state["tracked_refs"].items()):
+        if old.get("provider") == "github" and _provider(old) != "github":
+            del state["tracked_refs"][uid]
+            continue
         fetched = _fetch(search, old, source)
         if not fetched:
             if search.dry:
@@ -341,6 +351,47 @@ def _broad(search, state, p):
     return changes
 
 
+def _defer(row):
+    # 仅存变化与已完成的评审。编号、命令、候选和参考卡片均由补发当轮重建。
+    fields = ("candidate_key", "ref_uid", "change_type", "key_new_value", "fingerprint",
+              "previous_version", "previous_license", "readme_changed", "manifests", "dependencies",
+              "decision", "summary", *QUESTIONS)
+    saved = {key: row[key] for key in fields if key in row}
+    if row["change_type"] == "new_reference":
+        saved["ref"] = row["ref"]
+    return saved
+
+
+def _due_alerts(state, refreshed, changes):
+    """先补发仍有效的旧提醒，已撤回、已解决或已被新证据替代的不再打扰用户。"""
+    current = {(c["candidate_key"], c["ref_uid"], c["change_type"]): c["fingerprint"] for c in changes}
+    for saved in state.get("pending_alerts", []):
+        key, uid, kind = saved["candidate_key"], saved["ref_uid"], saved["change_type"]
+        fp = saved["fingerprint"]
+        if fp in state["dismissed"] or fp in state["reported_fingerprints"]:
+            continue
+        if key != "project" and not _open(state["candidates"].get(key, {})):
+            continue
+        if current.get((key, uid, kind), fp) != fp:
+            continue
+        value = saved["key_new_value"]
+        if uid == "local":
+            if kind in ("new_candidate", "evidence_changed") and state["candidates"][key]["evidence_hash"] != value:
+                continue
+            yield dict(saved, ref=None)
+            continue
+        ref = refreshed.get(uid) or saved.get("ref")
+        if not ref or not _safe_ref(ref):
+            continue
+        if kind in ("new_version", "stdlib_feature") and ref.get("version") != value:
+            continue
+        if kind == "license_changed" and (ref.get("license") or "未知") != value:
+            continue
+        if (kind == "archived" and not ref.get("archived")) or (kind == "stale_maintenance" and not ref.get("stale")):
+            continue
+        yield dict(saved, ref=ref)
+
+
 def _prepare(pipe, state, changes, refreshed, p):
     pending, seen = [], set()
     for change in changes:
@@ -382,8 +433,8 @@ def _judge(pipe, pending, doc, checkpoint):
         if key not in answered:
             response = pipe.model("patrol_judge", dict(changes=batch))
             rows = response.get("decisions", response.get("changes", []))
-            enabled = (not pipe.args.dry_run and pipe.cfg["roles"]["judge"] != "none"
-                       and (not pipe.args.offline or pipe.cfg["roles"]["judge"] == "fake"))
+            enabled = (not pipe.args.dry_run and role_name != "none"
+                       and (not pipe.args.offline or role_name == "fake"))
             if not isinstance(rows, list):
                 raise ValueError("巡逻判定格式错误")
             answers = []
@@ -395,7 +446,7 @@ def _judge(pipe, pending, doc, checkpoint):
                 fields = {k: row[k].strip() if isinstance(row.get(k), str) and row[k].strip() else "待确认"
                           for k in (*QUESTIONS, "summary")}
                 decision = row.get("decision", "watch")
-                if decision == "act" and any(fields[k].strip(" 。.！!？?") == "待确认" for k in QUESTIONS):
+                if decision == "act" and not has_assessment(fields):
                     decision = "watch"
                 if not enabled:
                     fields["summary"] = "未启用判定，待人工比较"
@@ -403,12 +454,12 @@ def _judge(pipe, pending, doc, checkpoint):
             answered[key] = answers
             save(pipe.folder / "patrol_checkpoint.json", **checkpoint)
         doc["changes"].extend(dict(c, **a) for c, a in zip(batch, answered[key], strict=True))
-        pipe.progress(len(doc["changes"]), len(pending))
+        pipe.progress(min(i + size, len(pending)), len(pending))
 
 
 def _render(doc):
     lines = ["# " + ("【未查完】" if doc["incomplete"] else "") + "巡逻报告", "", doc["summary"]]
-    for c in doc["pushed"][:3]:
+    for c in doc["pushed"]:
         lines.extend(["", f"## {c['id']} · {text(c['title'])}", text(c["summary"]),
                       "问题　" + text(c["problem"]), "收益　" + text(c["expected_gain"]),
                       "代价　" + text(c["cost"]), "下一步　" + chr(96) + c["next_cmd"] + chr(96),
@@ -439,10 +490,14 @@ def _output(folder, doc):
 def _latest_full(pipe):
     key = pipe.state["project_key"]
     runs = [Path(r["run_dir"]) for r in list_runs(pipe.cfg)
-            if r["project_key"] == key and r["kind"] == "run" and r["status"] == "done"]
+            if r["project_key"] == key and r["kind"] == "run" and r["status"] == "done"
+            and r["simulated"] == pipe.state["simulated"]]
     for folder in sorted(runs, key=lambda f: (f / "state.json").stat().st_mtime_ns, reverse=True):
         if _complete(folder, key):
-            opts = read(folder / "state.json").get("run_options", {})
+            saved = read(folder / "state.json")
+            if patrol_state_name(saved) != patrol_state_name(pipe.state):
+                continue
+            opts = saved.get("run_options", {})
             if not opts.get("only"):
                 return folder
     return None
@@ -454,6 +509,13 @@ def _initial(pipe, prior, checkpoint):
         save(pipe.folder / "patrol_checkpoint.json", **checkpoint)
     options = replace(pipe.args, command="run", run_dir=checkpoint["initial_run"], only=None, baseline=False)
     child = Pipeline(options, pipe.cfg, budget=pipe.budget)
+    # 普通报告可接受部分来源失败，巡逻基线不能。重查失败来源并复用成功的答卷和查询。
+    stages = child.state["stages"]
+    if stages.get("scout", {}).get("status") == "done":
+        queries = optional(child.folder / "queries.json")
+        if not queries or any(q["status"].startswith(("中断", "HTTP ", "检索失败")) for q in queries["queries"]):
+            stages["scout"]["status"] = "partial"
+            stages.pop("report", None)
     try:
         folder = child.execute()
     finally:
@@ -465,7 +527,7 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
     state = optional(path) or {}
     base = Path(state.get("baseline_run") or ".")
     if not base.is_absolute():
-        base = _root(pipe.cfg) / base
+        base = record_root(pipe.cfg) / base
     initial = not (state.get("baseline_run") and "baseline_file_hashes" in state and
                    _complete(base, p["project_key"]))
     doc["is_initial_baseline"] = initial
@@ -506,21 +568,35 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
             changes.extend(_broad(search, state, p))
         finally:
             save(pipe.folder / "queries.json", queries=safe_data(search.queries))
-    pending = _prepare(pipe, state, changes, refreshed, p)
+    # 旧提醒先占用编号，待判定的新变化从下一个编号开始，续跑时也不能串号。
+    due = [] if initial else list(_due_alerts(state, refreshed, changes))
+    prepared = _prepare(pipe, state, [*due, *changes], refreshed, p)
+    deferred = {c["fingerprint"] for c in due}
+    doc["changes"].extend(c for c in prepared if c["fingerprint"] in deferred)
+    pending = [c for c in prepared if c["fingerprint"] not in deferred]
     pipe.event("patrol_compare", "已比较项目与公开参考", current=2, total=3, count=len(pending))
     _judge(pipe, pending, doc, checkpoint)
     timestamp = now()
+    if not initial:
+        state["pending_alerts"] = []
     for c in doc["changes"]:
+        if c["decision"] == "act" and not has_assessment(c):
+            c["decision"] = "watch"
+        if c["decision"] == "act" and c["card"].get("status") == "verified":
+            if len(doc["pushed"]) >= pipe.cfg["patrol"]["max_push"]:
+                state["pending_alerts"].append(_defer(c))
+                continue
+            doc["pushed"].append(c)
         state["reported_fingerprints"][c["fingerprint"]] = dict(
             change_id=c["id"], first_seen=timestamp, last_seen=timestamp,
             decision=c["decision"], key_value=c["key_new_value"])
-        if (c["decision"] == "act" and c["card"].get("status") == "verified"
-                and len(doc["pushed"]) < pipe.cfg["patrol"]["max_push"]):
-            doc["pushed"].append(c)
+    doc["pending_count"] = len(state["pending_alerts"])
     if initial:
         doc["summary"] = "已建立巡逻基线，首次建基线不推送提醒"
-    elif pending:
-        doc["summary"] = f"发现 {len(pending)} 条实质变化，建议处理 {len(doc['pushed'])} 条。"
+    elif doc["changes"]:
+        doc["summary"] = f"本次新增 {len(pending)} 条变化，提醒 {len(doc['pushed'])} 条。"
+        if doc["pending_count"]:
+            doc["summary"] += f"还有 {doc['pending_count']} 条待提醒，下次巡逻优先处理。"
     else:
         doc["summary"] = "本次巡逻未发现新的实质变化。"
     if checkpoint.get("answered"):
@@ -541,6 +617,7 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
 def run_patrol(options: RunOptions, cfg: dict | None = None, *, force_broad: bool = False,
                max_calls: int | None = None, max_input_chars: int | None = None) -> dict:
     options = replace(options, command="patrol")
+    previous = None
     if options.run_dir:
         previous = optional(Path(options.run_dir) / "state.json")
         if previous:
@@ -549,7 +626,7 @@ def run_patrol(options: RunOptions, cfg: dict | None = None, *, force_broad: boo
             if previous.get("status") == "done":
                 raise ValueError("巡逻已经完成，请另建运行目录")
             saved = extract_resume_options(previous, folder=Path(options.run_dir))
-            options = replace(options, offline=options.offline or saved["offline"] or bool(previous.get("simulated")),
+            options = replace(options, offline=options.offline or saved["offline"],
                               dry_run=options.dry_run or saved["dry_run"], config=options.config or saved["config"])
             force_broad |= bool(previous.get("run_options", {}).get("broad"))
     cfg = cfg if cfg is not None else config(options.config)
@@ -557,9 +634,18 @@ def run_patrol(options: RunOptions, cfg: dict | None = None, *, force_broad: boo
     budget = BudgetController(limits["max_calls"] if max_calls is None else max_calls,
                               limits["max_input_chars"] if max_input_chars is None else max_input_chars)
     pipe = Pipeline(options, cfg, budget=budget)
+    if previous and patrol_state_name(previous) != patrol_state_name(pipe.state):
+        raise ValueError("巡逻模式与原断点不一致，请使用原配置或另建运行目录")
+    if pipe.state["simulated"] and not options.offline:
+        # 混合配置可能仍含在线角色。只有原调用来源明确且未变化时才允许按原模式续跑。
+        roles = ("analyst", "scout", "compare", "judge", "web", "patrol_judge")
+        sources = digest([cfg["search"], *(resolve_role(cfg, role) for role in roles)])
+        if previous and previous.get("patrol_sources") != sources:
+            raise ValueError("无法确认模拟巡逻的原模型和检索配置，请另建运行目录")
+        pipe.state["patrol_sources"] = sources
     pipe.retry_stage = bool(pipe.state["stages"].get("patrol"))
     pipe.state["run_options"]["broad"] = force_broad
-    pipe.state.update(current_stage="patrol", incomplete=True, record_root=str(_root(cfg)))
+    pipe.state.update(current_stage="patrol", incomplete=True, record_root=str(record_root(cfg)))
     pipe.state["progress"].update(stage_index=1, stage_total=1)
     stage = pipe.state["stages"]["patrol"] = dict(status="running", started=now(), finished=None)
     checkpoint = optional(pipe.folder / "patrol_checkpoint.json") or {}
@@ -569,12 +655,12 @@ def run_patrol(options: RunOptions, cfg: dict | None = None, *, force_broad: boo
     pipe.event("run_start", "开始巡逻", current=0, total=3)
     pipe.event("stage_start", "检查项目与巡逻基线")
     try:
-        p, source = profile(pipe.root, cfg, _root(cfg))
+        p, source = profile(pipe.root, cfg, record_root(cfg))
         key = doc["project_key"] = p["project_key"]
         if pipe.state.get("project_key") not in (None, key):
             raise ValueError("目标项目身份已变化，请另建巡逻目录")
         pipe.state["project_key"] = key
-        path = _project_dir(cfg, key) / "patrol_state.json"
+        path = _project_dir(cfg, key) / patrol_state_name(pipe.state)
         with write_lock(path.parent):
             state = _patrol(pipe, path, p, source, doc, checkpoint, force_broad)
             doc.update(incomplete=False, budget=budget.snapshot())
@@ -619,7 +705,7 @@ def dismiss_change(change_id: str, reason: str = "", *, cfg: dict | None = None,
     if cfg is None:
         cfg = {"record_root": run["record_root"]} if run.get("record_root") and not target else config(saved["config"])
     if target:
-        project_key = profile(check_path(Path(target).resolve()), cfg, _root(cfg))[0]["project_key"]
+        project_key = profile(check_path(Path(target).resolve()), cfg, record_root(cfg))[0]["project_key"]
     if not folder:
         for entry in list_runs(cfg):
             if entry["kind"] != "patrol" or entry["status"] != "done":
@@ -635,7 +721,9 @@ def dismiss_change(change_id: str, reason: str = "", *, cfg: dict | None = None,
         raise ValueError("找不到完整的巡逻记录，请指定 --run-dir")
     if project_key and project_key != run["project_key"]:
         raise ValueError("项目与巡逻目录不匹配")
-    path = _project_dir(cfg, run["project_key"]) / "patrol_state.json"
+    path = _project_dir(cfg, run["project_key"]) / patrol_state_name(run)
+    if not path.is_file():
+        raise ValueError("该模式尚无巡逻基线，请先重新巡逻")
     with write_lock(path.parent):
         state = read(path)
         doc = read(folder / "patrol.json")
@@ -646,9 +734,14 @@ def dismiss_change(change_id: str, reason: str = "", *, cfg: dict | None = None,
         state["dismissed"][fp] = dict(change_id=change_id, reason=redact(reason), dismissed_at=now(),
                                        evidence_key=row["key_new_value"], **{k: row[k] for k in
                                        ("candidate_key", "ref_uid", "change_type")})
+        state["pending_alerts"] = [c for c in state.get("pending_alerts", []) if c["fingerprint"] != fp]
+        waiting = {r["fingerprint"] for r in state["pending_alerts"]}
+        doc["pending_count"] = sum(c["fingerprint"] in waiting for c in doc["changes"])
         row.update(dismissed=True, dismiss_reason=redact(reason))
         doc["pushed"] = [c for c in doc["pushed"] if c["fingerprint"] != fp]
         doc["summary"] = f"已驳回 {change_id}，本次还建议处理 {len(doc['pushed'])} 条。"
+        if doc["pending_count"]:
+            doc["summary"] += f"还有 {doc['pending_count']} 条待提醒。"
         save(path, **safe_data(state))
         _output(folder, doc)
     return dict(run_dir=str(folder), change_id=change_id, dismissed=True, reason=redact(reason))

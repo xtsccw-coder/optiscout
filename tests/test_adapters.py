@@ -45,7 +45,9 @@ class AdapterReview(LocalCase):
         if os.name == "nt":
             for version in ("1.9", "1.10"):
                 self.put(f"WindowsApps/OpenAI.Codex_{version}_x/app/resources/codex.exe", "stub")
-            with patch.dict(os.environ, ProgramFiles=str(self.work)), patch("optiscout.winutil.shutil.which", return_value=None):
+            # Windows 上 patch.dict 清空再恢复环境会丢失空值（如 Git 的命令行配置）。
+            with patch("os.environ", dict(os.environ, PROGRAMFILES=str(self.work), ProgramFiles=str(self.work))), \
+                    patch("optiscout.winutil.shutil.which", return_value=None):
                 self.assertIn("1.10", Backend("codex_script", {}).exe)
 
     def test_ag_real_args_mocked_process(self):
@@ -54,7 +56,8 @@ class AdapterReview(LocalCase):
         b = Backend("antigravity", dict(exe=str(self.put("agy.exe", "stub")), stamp_file=str(self.work / "stamp"),
                                          model="fake-model", min_interval_sec=10, mutex_name="test"))
         file = self.put("input.md", "test")
-        with patch.dict(os.environ, {"HTTP_PROXY": "system-http", "HTTPS_PROXY": "system-https", "NO_PROXY": "localhost"}), \
+        with patch("os.environ", dict(os.environ, HTTP_PROXY="system-http", HTTPS_PROXY="system-https",
+                                      NO_PROXY="localhost")), \
                 patch("optiscout.backends.google_signed", return_value=True), \
                 patch("optiscout.backends.serial", return_value=contextlib.nullcontext()) as serial, \
                 patch("optiscout.backends.run_process", return_value=proc()) as launch:

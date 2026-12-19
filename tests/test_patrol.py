@@ -22,7 +22,7 @@ class PatrolTests(BatchCase):
     def patrol(self, **kwargs):
         result = run_patrol(self.options, self.cfg, **kwargs)
         self.assertTrue(result["ok"], result["error"])
-        self.path = self.root / "_projects" / result["project_key"] / "patrol_state.json"
+        self.path = self.root / "_projects" / result["project_key"] / "patrol_state.simulated.offline.json"
         return result
 
     def test_patrol_initial_baseline_no_push(self):
@@ -95,7 +95,7 @@ class PatrolTests(BatchCase):
     def test_initial_budget_partial_then_resume(self):
         result = run_patrol(self.options, self.cfg, max_input_chars=1)
         self.assertEqual(result["status"], "partial")
-        self.assertFalse(list(self.root.rglob("patrol_state.json")))
+        self.assertFalse(list(self.root.rglob("patrol_state.simulated.offline.json")))
         opts = replace(self.options, run_dir=result["run_dir"])
         complete = run_patrol(opts, self.cfg)
         self.assertTrue(complete["ok"], complete["error"])
@@ -145,6 +145,60 @@ class PatrolTests(BatchCase):
         self.assertEqual(len(result["pushed"]), 1)
         self.assertEqual({c["change_type"] for c in result["changes"]},
                          {"new_version", "license_changed", "stale_maintenance", "archived"})
+
+    def test_overflow_is_delivered_once_without_rejudging(self):
+        self.cfg["patrol"].update(max_push=1, notify=True)
+        self.patrol()
+        self.package.update(version="1.2", license="GPL-3.0", last_update="2000-01-01", archived=True)
+        first = self.patrol()
+        expected = [c["fingerprint"] for c in first["changes"]]
+        self.assertEqual(len(expected), 4)
+        self.assertEqual(first["pending_count"], 3)
+        with patch.object(Backend, "call", side_effect=AssertionError("补发不应调用模型")):
+            rows = [first] + [self.patrol() for _ in range(3)]
+            self.assertEqual(self.patrol()["changes"], [])
+        self.assertEqual([r["pushed"][0]["fingerprint"] for r in rows], expected)
+        self.assertEqual([r["pending_count"] for r in rows], [3, 2, 1, 0])
+        for row in rows:
+            action = row["pushed"][0]
+            self.assertIn(row["run_dir"], action["next_cmd"])
+            self.assertIn(action, row["changes"])
+            events = read_events(row["run_dir"])
+            self.assertEqual(sum(e["event"] == "patrol_notification" for e in events), 1)
+
+    def test_deferred_dismissed_and_superseded_are_skipped(self):
+        self.cfg["patrol"]["max_push"] = 0
+        self.patrol()
+        self.package.update(version="1.2", license="GPL-3.0", archived=True)
+        first = self.patrol()
+        self.assertEqual(first["pushed"], [])
+        archive = next(c for c in first["changes"] if c["change_type"] == "archived")
+        dismiss_change(archive["id"], "不提醒", cfg=self.cfg, run_dir=first["run_dir"])
+        self.package.update(version="1.3")
+        self.cfg["patrol"]["max_push"] = 3
+        got = self.patrol()
+        self.assertEqual([c["key_new_value"] for c in got["pushed"]], ["GPL-3.0", "1.3"])
+        self.assertEqual(len(set(c["id"] for c in got["changes"])), 2)
+        self.assertFalse(self.patrol()["pushed"])
+
+    def test_deferred_survives_partial_and_preview(self):
+        self.cfg["patrol"]["max_push"] = 1
+        self.patrol()
+        self.package.update(version="1.1", archived=True)
+        first = self.patrol()
+        self.assertEqual(first["pending_count"], 1)
+        before = self.path.read_bytes()
+        run_patrol(replace(self.options, dry_run=True), self.cfg)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.package.update(license="GPL-3.0")
+        partial = run_patrol(self.options, self.cfg, max_calls=0)
+        self.assertEqual(partial["status"], "partial")
+        self.assertEqual(self.path.read_bytes(), before)
+        done = run_patrol(replace(self.options, run_dir=partial["run_dir"]), self.cfg)
+        self.assertTrue(done["ok"], done["error"])
+        self.assertEqual(done["pushed"][0]["change_type"], "archived")
+        self.assertEqual(done["pending_count"], 1)
+        self.assertEqual(self.patrol()["pushed"][0]["change_type"], "license_changed")
 
     def test_dry_failure_and_tamper_preserve_baseline(self):
         self.patrol()

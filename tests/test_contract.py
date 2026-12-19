@@ -28,6 +28,38 @@ class ContractReview(LocalCase):
             obj.start()
             self.addCleanup(obj.stop)
 
+    def test_placeholders_are_not_recommendations(self):
+        from optiscout.plan import plan
+        cards = self.script["judge"]["_by_id"]
+        cards["C02"].update(cost=" 待确认。", expected_gain="待验证")
+        cards["C01"].update(problem="待确认")
+        result = run_pipeline(self.options, self.cfg)
+        self.assertTrue(result["ok"], result.get("error"))
+        report = result["report"]
+        self.assertEqual([c["id"] for c in report["top3"]], ["G01"])
+        self.assertEqual(report["adopt_libraries"], [])
+        self.assertEqual(report["counts"]["unverified"], 2)
+        self.assertEqual(report["counts"]["replace_with_library"], 0)
+        self.assertEqual(report["counts"]["write_ourselves"], 0)
+        with self.assertRaisesRegex(ValueError, "未核实"):
+            plan(self.folder, only="C02", cfg=self.cfg)
+
+    def test_old_placeholder_card_is_filtered_from_panel_and_plan(self):
+        from optiscout.common import save
+        from optiscout.plan import plan
+        from optiscout.webui import run_view
+        self.assertTrue(run_pipeline(self.options, self.cfg)["ok"])
+        for filename, lists in (("references.json", ("cards",)), ("report.json", ("items", "top3"))):
+            data = read(self.folder / filename)
+            for key in lists:
+                next(c for c in data[key] if c["id"] == "C02")["cost"] = "TBD"
+            save(self.folder / filename, **data)
+        panel = run_view(self.cfg, self.folder)
+        self.assertNotIn("C02", [r["id"] for r in panel["report"]["top3"]])
+        self.assertEqual(plan(self.folder, cfg=self.cfg)["candidate_id"], "C01")
+        with self.assertRaisesRegex(ValueError, "尚未核实"):
+            plan(self.folder, only="C02", cfg=self.cfg)
+
     def test_three_full_plus_gap(self):
         events = []
         self.options.on_event = events.append

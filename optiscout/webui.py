@@ -22,12 +22,14 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import differential
 from .common import ID_RE, ROOT, VERSION, check_path, read as strict_read
-from .plan import _path as _plan_path, _source as _plan_source, _validate as _plan_validate
-from .records import improvement_paths
+from .plan import _check_baseline, _check_evidence, _path as _plan_path, _source as _plan_source, _validate as _plan_validate
+from .records import improvement_paths, looks_like_path, patrol_state_name, record_root, run_mode_args
 from .privacy import redact, safe_data, valid_url
 from .records import _quote_arg, build_resume_cmd, extract_resume_options, load_run_state, optional, report_is_ready
 from .report import attach_improvements, build_report_data
+from .scout import has_assessment
 from .winutil import expand
 
 APP_ID = "optiscout-panel"
@@ -100,10 +102,6 @@ def _int(value, default: int = 0) -> int:
 def panel_profile(cfg: dict | None = None) -> Path:
     base = (cfg or {}).get("runtime_dir") or "~/.optiscout"
     return check_path(Path(expand(base)).resolve()) / "panel-window"
-
-
-def _record_root(cfg: dict) -> Path:
-    return check_path(Path(expand(cfg["record_root"])).resolve())
 
 
 def _safe_json(path: Path) -> dict | None:
@@ -239,8 +237,11 @@ def _resolve_report(folder: Path, bundle: dict) -> dict | None:
         return None
     report = bundle.get("report")
     if isinstance(report, dict) and isinstance(report.get("items"), list) and "top3" in report:
-        return _normalize_report_links(report, state, folder)
-    # 仅兼容历史已完成 report 的旧版 report.json（只含 markdown/count），并核验批次一致性且保留 simulated 标记。
+        if not any(isinstance(row, dict) and row.get("status") == "verified"
+                   and row.get("verdict") != "no_action" and not has_assessment(row)
+                   for row in [*report["items"], *_arr(report.get("top3"))]):
+            return _normalize_report_links(report, state, folder)
+    # 旧版报告可能只含 Markdown 或仍在推荐占位答案。只读重建，不覆盖磁盘原件。
     if not isinstance(report, dict):
         return None
     profile = bundle.get("profile")
@@ -259,6 +260,8 @@ def _resolve_report(folder: Path, bundle: dict) -> dict | None:
     queries = _arr(_obj(queries_doc).get("queries"))
     try:
         built = build_report_data(profile, items, refs, queries, run_dir=folder)
+        if bundle.get("improvements") or built.get("improvements"):
+            attach_improvements(built, folder, rows=bundle.get("improvements", []))
         return _normalize_report_links(built, state, folder)
     except Exception:
         return None
@@ -277,12 +280,7 @@ def _build_patrol_cmd(state: dict, folder: Path, target: str) -> str:
         return ""
     opts = extract_resume_options(state, folder=folder)
     parts = ["optiscout", "patrol", _quote_arg(target)]
-    if opts["offline"]:
-        parts.append("--offline")
-    if opts["dry_run"]:
-        parts.append("--dry-run")
-    if opts["config"]:
-        parts += ["--config", _quote_arg(opts["config"])]
+    parts.extend(run_mode_args(opts))
     return " ".join(parts)
 
 
@@ -294,7 +292,7 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict 
         try:
             proj_dir = check_path((root / "_projects" / project_key).resolve())
             proj_dir.relative_to(root.resolve())
-            proj_state = _safe_json(proj_dir / "patrol_state.json")
+            proj_state = _safe_json(proj_dir / patrol_state_name(st))
         except ValueError:
             proj_state = None
     is_patrol_kind = st.get("kind") == "patrol"
@@ -479,6 +477,7 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict 
         "last_tracked": (proj_state or {}).get("last_tracked"),
         "last_wide_search": (proj_state or {}).get("last_wide_search"),
         "changes": changes,
+        "pending_count": _int((patrol_doc or {}).get("pending_count")),
         "project_changes": project_changes,
         "budget": _obj((patrol_doc or {}).get("budget")),
         "readme_signals": [str(x) for x in _arr((patrol_doc or {}).get("readme_signals"))],
@@ -487,7 +486,7 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict 
     }
 
 
-def _can_approve_plan_doc(folder: Path, st: dict, doc: dict) -> bool:
+def _can_approve_plan_doc(folder: Path, st: dict, doc: dict, *, baseline_checked=False) -> bool:
     """R2-M1：纯只读复用 common.read、plan._validate 与 plan._source，严格核查版本、必填键与目标文件可读性。"""
     try:
         state = strict_read(folder / "state.json")
@@ -505,7 +504,7 @@ def _can_approve_plan_doc(folder: Path, st: dict, doc: dict) -> bool:
         _plan_validate(doc, root)
         patrol_cid = doc["patrol_change_id"]
         only_cid = None if patrol_cid else doc["candidate_id"]
-        _, _, _, refs = _plan_source(folder, state, only_cid, patrol_cid)
+        candidate, _, _, refs = _plan_source(folder, state, only_cid, patrol_cid)
         if doc["refs"] != refs:
             return False
         if any(r.get("license_level") == "danger" for r in refs):
@@ -513,12 +512,9 @@ def _can_approve_plan_doc(folder: Path, st: dict, doc: dict) -> bool:
             prohibs = " ".join(doc["prohibitions"])
             if "只借思路，禁止照抄" not in lc or "只借思路，禁止照抄" not in prohibs:
                 return False
-        # 核验目标文件可读性，避免 _baseline 读权限失败却放行批准命令
-        for name in doc["files"]:
-            fp = _plan_path(root, name)
-            if fp.is_file():
-                with fp.open("rb") as stream:
-                    stream.read(1)
+        if not baseline_checked:
+            _check_baseline(root, doc, folder / doc["md_file"])
+            _check_evidence(folder, root, candidate)
         return True
     except (ValueError, KeyError, OSError, TypeError, AttributeError):
         return False
@@ -631,8 +627,11 @@ def _load_plans(folder: Path, evaluated_plans=None, state: dict | None = None) -
             and bool(md_rel)
             and not has_tamper
             and run_done
-            and _can_approve_plan_doc(folder, st, doc)
+            and _can_approve_plan_doc(folder, st, doc, baseline_checked=bool(
+                ev and eff in ("approved", "pending") and ev.get("content_digest") == doc.get("content_digest")))
         )
+        spec = _obj(doc.get("comparison"))
+        comparison_note = differential.note(spec) if {"count", "module", "function"} <= spec.keys() else ""
         out.append({
             "id": pid,
             "title": str(doc.get("title") or pid),
@@ -652,6 +651,9 @@ def _load_plans(folder: Path, evaluated_plans=None, state: dict | None = None) -
             "cost": str(doc.get("cost") or ""),
             "verify_commands": [str(x) for x in _arr(doc.get("verify_commands"))],
             "metric": _obj(doc.get("metric")),
+            "measurement_note": str(doc.get("measurement_note") or ""),
+            "comparison": spec,
+            "comparison_note": comparison_note,
             "command_notes": _obj(doc.get("command_notes")),
             "allow_delete": [str(x) for x in _arr(doc.get("allow_delete"))],
             "manual_acceptance": [str(x) for x in _arr(doc.get("manual_acceptance"))],
@@ -691,7 +693,8 @@ def _target_plan_stamp(folder: Path, plan_jsons: list[Path]) -> str | None:
     for p in plan_jsons:
         doc = _safe_json(p)
         if doc:
-            for f in _arr(doc.get("files")):
+            evidence_files = [loc.rpartition(":")[0] for loc in _arr(doc.get("locations")) if isinstance(loc, str)]
+            for f in [*_arr(doc.get("files")), *evidence_files, *_obj(doc.get("example_sources"))]:
                 if isinstance(f, str) and f.strip():
                     rel_files.add(f)
                     if len(rel_files) > TARGET_STAMP_FILE_LIMIT:
@@ -765,6 +768,10 @@ def run_summary(folder: Path, state: dict, report: dict | None, *, run_id: str |
     top3 = _arr((report or {}).get("top3"))
     adopt = _arr((report or {}).get("adopt_libraries"))
     adopt_ids = {r.get("id") for r in adopt if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("id")}
+    items = _arr((report or {}).get("items"))
+    if items:
+        adopt_ids.intersection_update(row.get("id") for row in items if isinstance(row, dict)
+                                      and row.get("status") == "verified" and has_assessment(row))
     return {
         "id": run_id or folder.name,
         "run_dir": str(folder),
@@ -783,7 +790,7 @@ def run_summary(folder: Path, state: dict, report: dict | None, *, run_id: str |
         "tamper_warning": bool(state.get("tamper_warning")),
         "has_report": bool(report),
         "top3_count": len(top3),
-        "replace_count": len(adopt_ids) or _int(counts.get("replace_with_library")),
+        "replace_count": len(adopt_ids) if items or adopt else _int(counts.get("replace_with_library")),
         "total_count": _int(counts.get("total")),
         "verified_count": _int(counts.get("verified")),
         "plans_count": _int(plans_count),
@@ -797,7 +804,7 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
     if not isinstance(state, dict):
         raise ValueError("state.json 缺失或格式无效")
     report = _resolve_report(folder, bundle)
-    root = _record_root(cfg)
+    root = record_root(cfg)
     project_key = state.get("project_key") or _obj(bundle.get("profile")).get("project_key")
     patrol = _load_patrol(root, folder, project_key, state)
     plans = _load_plans(folder, bundle.get("plans"), state)
@@ -810,14 +817,22 @@ def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
             if isinstance(pid, str) and ID_RE.fullmatch(pid)
             else None
         )
+        row["failed_log"] = None
+        if row["evidence_file"] and row.get("status") in ("failed", "partial"):
+            for check in reversed(_arr(row.get("checks"))):
+                output = _obj(check).get("output")
+                if (_obj(check).get("ok") is False and isinstance(output, str)
+                        and re.fullmatch(r"check-[0-9]{3,}\.txt", output)):
+                    rel = f"improve/{pid}/{output}"
+                    if _exists_rel(folder, rel) == rel:
+                        row["failed_log"] = rel
+                        break
     for plan in plans:
         pid = plan["id"]
         ready = (plan["effective_status"] == "approved" and bool(plan.get("baseline_head"))
                  and pid not in started and not (folder / "improve" / pid).exists()
                  and not state.get("tamper_warning"))
         plan["improve_cmd"] = f"optiscout improve {_quote_arg(folder)} {pid}" if ready else ""
-    if report and isinstance(report.get("markdown"), str) and (changes or report.get("improvements")):
-        attach_improvements(report, folder)
     summary = run_summary(folder, state, report, run_id=run_id, plans_count=len(plans))
     target = summary["target"]
     # R2-M3：已完成巡逻（含 done+incomplete 矛盾态）禁止返回 --run-dir 续跑命令（后端 patrol.py:548 会直接拒绝）
@@ -922,7 +937,7 @@ class PanelServer(ThreadingHTTPServer):
         out: dict[str, Path] = {}
         warning: str | None = None
         try:
-            root = _record_root(self.cfg)
+            root = record_root(self.cfg)
             root_ok = root.is_dir()
         except (OSError, ValueError):
             root = None
@@ -999,7 +1014,7 @@ class PanelServer(ThreadingHTTPServer):
             entry["run_count"] += 1
         payload = {
             "app": APP_ID,
-            "record_root": str(_record_root(self.cfg)),
+            "record_root": str(record_root(self.cfg)),
             "projects": list(projects.values()),
             "runs": runs,
             "skipped_corrupt": skipped,
@@ -1058,7 +1073,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/favicon.ico":
                 return self._static("icon.svg")
             if path == "/api/ping":
-                return self._json({"app": APP_ID, "version": 1, "record_root": str(_record_root(self.server.cfg))})
+                return self._json({"app": APP_ID, "version": 1, "record_root": str(record_root(self.server.cfg))})
             if path == "/api/runs":
                 return self._json(self.server.runs_payload())
             mapping, _ = self.server.run_map()
@@ -1176,16 +1191,12 @@ def ping(port: int, expected_root: str | Path | None = None) -> bool:
     return True
 
 
-def _looks_like_path(value: str) -> bool:
-    return any(sep in value for sep in ("\\", "/", ":")) or value.startswith(".")
-
-
 def _resolve_initial_run(cfg: dict, initial_run: str | None) -> tuple[str, Path | None]:
     if not initial_run:
         return "", None
-    root = _record_root(cfg)
+    root = record_root(cfg)
     p = Path(initial_run)
-    is_path = _looks_like_path(initial_run)
+    is_path = looks_like_path(initial_run)
     if is_path or p.is_dir():
         if not p.is_dir() or not (p / "state.json").is_file():
             raise ValueError(f"找不到指定的运行目录或缺少 state.json：{initial_run}")
@@ -1228,7 +1239,7 @@ def _idle_exit(srv: PanelServer, seconds: int, clock=time.monotonic, wall=time.t
 def serve(cfg: dict, port: int = DEFAULT_PORT, open_mode: str = "window", initial_run: str | None = None) -> int:
     """open_mode：window=独立窗口（关窗即退出）、browser=默认浏览器、none=只开服务。"""
     profile = panel_profile(cfg)
-    rec_root = _record_root(cfg)
+    rec_root = record_root(cfg)
     run_id, extra_run = _resolve_initial_run(cfg, initial_run)
     if open_mode != "none" and extra_run is None and ping(port, expected_root=rec_root):
         url = panel_url(port, run_id)

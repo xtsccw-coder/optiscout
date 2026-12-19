@@ -9,10 +9,11 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .common import ROLE_FALLBACK, ROLE_OVERRIDE_KEYS, SENSITIVE_DIRS, envelope, save
+from .common import SENSITIVE_DIRS, envelope, role_config, save
 from .privacy import redact, safe_data
 from .winutil import NamedMutex, authenticode, expand, find_codex, launch_gateway, listening, run_process
 
@@ -32,6 +33,46 @@ class Result:
     retryable: bool = False
     usage: dict = field(default_factory=dict)
     raw_file: str = ""
+    account_issue: bool = False
+
+
+class AccountIssue(RuntimeError):
+    """只携带可展示的账号提示，不能把后端原始响应写入运行状态。"""
+
+
+def _reset_time(detail):
+    # CLI 文字使用英文月份和序数后缀，不依赖操作系统的语言设置。
+    match = re.search(r"try again at\s+([a-z]{3})[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+"
+                      r"(\d{4})[,]?\s+(\d{1,2}):(\d{2})\s*([ap]m)\b", detail, re.I)
+    if match:
+        months = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+        try:
+            hour = int(match[4])
+            if 1 <= hour <= 12:
+                value = datetime(int(match[3]), months.index(match[1].lower()) + 1, int(match[2]),
+                                 hour % 12 + 12 * (match[6].lower() == "pm"), int(match[5]))
+                return value.strftime("%Y-%m-%d %H:%M（按服务提示）")
+        except ValueError:
+            pass
+    stamp = re.search(r"""\bresets?_at['"\\\s]*[:=]\s*['"\\]*(\d{10}|\d{13})\b""", detail, re.I)
+    if stamp:
+        try:
+            return datetime.fromtimestamp(int(stamp[1][:10])).strftime("%Y-%m-%d %H:%M（本机时间）")
+        except (ValueError, OSError, OverflowError):
+            pass
+    return ""
+
+
+def _account_message(backend, detail, model):
+    label = f"（{redact(model)[:80]}）" if model else ""
+    if backend in ("antigravity", "fake") and re.search(r"eligibility check failed", detail, re.I):
+        return f"Antigravity{label} 账号未通过资格检查。请在浏览器中登录该账号，按 Antigravity 提示完成验证。"
+    if backend in ("codex_exec", "codex_script", "fake") and re.search(
+            r"usage_limit_(?:exceeded|reached)|hit your usage limit", detail, re.I):
+        when = _reset_time(detail)
+        hint = f"预计 {when} 恢复。" if when else "服务未提供恢复时间，请在 Codex 用量页面查看。"
+        return f"Codex{label} 额度已用完。{hint}"
+    return ""
 
 
 def google_signed(exe):
@@ -103,6 +144,8 @@ def magpie(cfg, prompt, timeout):
     def fetch(path, body=None):
         headers = {"x-api-key": "magpie", "content-type": "application/json",
                    "anthropic-version": "2023-06-01"}
+        if path == "/v1/responses":
+            headers = {"Authorization": "Bearer magpie", "Content-Type": "application/json"}
         req = urllib.request.Request(base + path, json.dumps(body).encode() if body else None, headers)
         try:
             with opener.open(req, timeout=timeout) as response:
@@ -113,6 +156,26 @@ def magpie(cfg, prompt, timeout):
 
     models = [m["id"] for m in fetch("/v1/models")["data"]]
     model = pick_model(cfg["model"], models)
+    if effort := cfg.get("effort"):
+        # 有明确档位时走 Responses。失败不换渠道，也不静默降档重试。
+        limit = cfg.get("max_output_tokens", 32000)
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Magpie max_output_tokens 应为正整数")
+        reply = fetch("/v1/responses", dict(model=model, input=prompt, stream=False, max_output_tokens=limit,
+                                            reasoning={"effort": effort}))
+        if reply.get("error"):
+            return "", reply
+        if reply.get("status") != "completed":
+            info = reply.get("incomplete_details")
+            if isinstance(info, dict) and info.get("reason") == "max_output_tokens":
+                raise ValueError(f"Magpie 回复未完成，已达到 {limit} 个输出 token 的上限，请调整 max_output_tokens")
+            raise ValueError("Magpie 回复未完成，请检查模型状态及输出上限")
+        if reply.get("model") and reply["model"] != model:
+            raise ValueError("Magpie 返回模型与选定模型不一致，请检查渠道映射")
+        text = "".join(part["text"] for row in reply.get("output", [])
+                       if row.get("type") == "message" and row.get("role", "assistant") == "assistant"
+                       for part in row.get("content", []) if part.get("type") == "output_text")
+        return text, reply
     reply = fetch("/v1/messages", dict(model=model, max_tokens=16000,
                                       messages=[dict(role="user", content=prompt)]))
     text = "".join(c["text"] for c in reply.get("content", []) if c["type"] == "text")
@@ -265,19 +328,7 @@ class Backend:
         self.json_repair_retry = cfg.get("json_repair_retry", True)
 
     def _role_cfg(self, role):
-        effective = dict(self.cfg)
-        backend_roles = effective.pop("roles", None)
-        if not isinstance(backend_roles, dict):
-            backend_roles = {}
-        mapped = ROLE_FALLBACK.get(role, role)
-        for source in (backend_roles, self.role_options):
-            for key in ((mapped, role) if mapped != role else (role,)):
-                override = source.get(key)
-                if isinstance(override, dict):
-                    for field in ROLE_OVERRIDE_KEYS:
-                        if field in override and override[field]:
-                            effective[field] = override[field]
-        return effective
+        return role_config(self.cfg, role, self.role_options)
 
     @property
     def exe(self):
@@ -459,6 +510,7 @@ class Backend:
                     if extra_err:
                         detail = (detail + " " + extra_err).strip()
             allow_empty = (role == "executor" and mode == "write" and not expect_json
+                           and "eligibility check failed" not in stderr.lower()
                            and not _QUOTA.search(" ".join([stdout, stderr]))
                            and (self.name != "codex_script" or "----- Codex 汇报 -----" in stdout))
             if code or detail or (not result.text and not allow_empty):
@@ -471,8 +523,13 @@ class Backend:
         except (ValueError, OSError, RuntimeError, IndexError, TypeError, KeyError, AttributeError) as exc:
             detail = str(exc)
             reason = redact(detail).replace("\n", " ")[:240]
-            quota = _QUOTA.search(" ".join([detail, stdout, stderr]))
-            if quota:
+            diagnostic = " ".join([detail, stderr, stdout])
+            account = _account_message(self.name, diagnostic, self._role_cfg(role).get("model"))
+            quota = _QUOTA.search(diagnostic)
+            if account:
+                result.error = account
+                result.account_issue = True
+            elif quota:
                 if not _QUOTA.search(reason):
                     reason = f"{quota[0]}，{reason}"
                 result.error = f"额度用完或限流: {reason}"

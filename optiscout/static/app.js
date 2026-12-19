@@ -22,19 +22,23 @@
       partial_title: "本次未查完（已保留断点进度）", partial_tip: "达到预算上限或手动中断，检查尚未查完，结果待核实。复制下面命令可从断点继续：",
       failed_title: "运行中断或失败", failed_tip: "已保留已完成阶段的记录，可直接复制命令续跑：",
       pending_plans_title: "有待审批的改进方案", pending_plans_tip: "本面板严格只读，请在终端核对并执行白名单批准命令。",
-      broken_plans_title: "有失效需修复的方案", broken_plans_tip: "部分方案因任务书缺失、文件损坏、目标目录缺失或来源变更无法直接批准，请修复或重新生成方案。",
+      broken_plans_title: "有失效需修复的方案", broken_plans_tip: "部分方案无法直接批准。请查看卡片上的原因，代码已变化时请重新定方案。",
       hero_kicker: "一句话结论", kpi_total: "候选总数", kpi_replace: "可直接换库", kpi_adapt: "值得借鉴", kpi_unverified: "未核实/待确认",
-      top3_title: "最值得做的 3 件事", top3_sub: "按影响、风险与投入排序，每条答齐三问",
+      top3_title: "优先建议（最多 3 条）", top3_sub: "按影响、风险与投入排序，每条答齐三问",
       no_top3: "本次暂无已核实且建议立即推进的优化项。",
       badge_replace: "别自己写了，用现成库", badge_gpl: "GPL/AGPL 只借思路，禁止照抄", badge_archived: "仓库已归档",
       q_prob: "现在哪里不好", q_gain: "换了能好多少", q_cost: "代价是什么",
       adopt_title: "别自己写了，用现成库", rest_title: "其余已核实建议", unverified_title: "未核实 / 待人工确认", rejected_title: "已评估暂不处理",
+      pending_count: (n) => n + " 待处理", accept_count: (n) => n + " 份改进等你验收",
+      go_accept: "去验收", copy_ok: "已复制 ✓", failed_log: "看失败日志",
+      resume_budget: "本轮预算已用完。续跑命令已调高上限，复制后在终端运行即可。",
       copy: "复制命令", copied: "已复制到剪贴板", detail: "查看证据与详情", view_plan_md: "查看完整任务书", view_patrol_md: "查看巡逻报告",
       unverified_link: "链接未核实",
       progress_title: "实时侦察事件流", progress_empty: "尚无 events.jsonl 事件记录（旧版本运行或尚未开始）。",
       comp_title: "同类项目对比", comp_empty: "本次未取得已核实的同类项目结果。", gap_title: "从竞品发现的功能差距",
       patrol_title: "巡逻变化跟踪", patrol_empty_title: "暂无巡逻记录",
       patrol_empty_body: "巡逻模式会持续跟踪已收录库的新版本、归档、许可证变更及源码改动，无实质变化时零模型调用。复制下面命令即可启动巡逻：",
+      patrol_waiting: (n) => n + " 条建议待提醒，后续巡逻会优先处理。",
       patrol_running_title: "巡逻进行中", patrol_running_body: "正在比对项目快照与已跟踪参考，完成后会自动刷新变化列表。",
       patrol_dry_title: "巡逻预演模式", patrol_dry_body: "本次仅预演巡逻流程，未推进巡逻基线，也未推送提醒。",
       patrol_corrupt_title: "巡逻结果缺失或已损坏", patrol_corrupt_body: "patrol.json 缺失或格式损坏，无法读取本次巡逻结论，请检查运行目录或重新巡逻。",
@@ -50,7 +54,7 @@
       change_types: { new_version: "新版本", new_release: "新版本", stdlib_feature: "标准库新特性", archived: "仓库归档", license_changed: "许可证变更", stale_maintenance: "长期未维护", new_reference: "新发现参考", evidence_changed: "本地证据变化", new_candidate: "新增候选", dependency_changed: "依赖变化" },
       plan_title: "方案与白名单审批", plan_empty_title: "当前运行还没有生成改进方案",
       plan_empty_body: "在「行动清单」或「巡逻变化」卡片中复制 `optiscout plan` 命令生成自包含任务书后，审批状态会自动展示在这里。",
-      plan_stale: "原批准已失效（计划改动或基线漂移），必须重新审查并批准。",
+      plan_stale: "任务书已修改，请重新审查后再批准。",
       plan_stale_unapprovable: "该方案已失效且当前无法批准，请修复问题或重新生成方案。",
       plan_rejected_note: "该方案已驳回",
       plan_status: { pending: "待审批", draft: "待审批", approved: "已批准", rejected: "已驳回", stale: "已失效" },
@@ -67,7 +71,6 @@
       plan_resume_btn: "继续改进",
       plan_adopt_btn: "确认采纳合并",
       plan_adopt_hint: "只做快进合并、不推送；采纳前你的工作区要干净",
-      plan_adopt_stale_hint: "主分支已有新提交，采纳时终端会引导你按新基线重新定方案。",
       plan_discard_btn: "放弃并清理",
       plan_clean_btn: "清理工作树（不影响已合并代码）",
       plan_merged_to: (b) => (b ? `已合并到 ${b} ✓` : "已合并 ✓"),
@@ -80,7 +83,7 @@
       plan_allow_delete: "允许删除",
       plan_checks_title: (n) => `将运行的自动检查（${n} 条）`,
       plan_checks_none: "没有自动检查命令（仅靠人工验收）",
-      plan_check_kind: { metric: "指标", guard: "Guard", verify: "验证" },
+      plan_check_kind: { metric: "指标", guard: "Guard", verify: "验证", compare: "对照" },
       plan_metric_max: "越大越好",
       plan_metric_min: "越小越好",
       plan_metric_delta: (d) => (Number(d) > 0 ? `改善门槛 ≥ ${d}` : "改善门槛 > 0"),
@@ -149,17 +152,21 @@
       pending_plans_title: "Plans Awaiting Approval", pending_plans_tip: "This panel is strictly read-only. Copy whitelist commands to approve in terminal.",
       broken_plans_title: "Stale Plans Requiring Repair", broken_plans_tip: "Some plans cannot be approved due to missing brief, corrupt files, missing target, or dismissed source; repair or regenerate.",
       hero_kicker: "Executive Summary", kpi_total: "Candidates", kpi_replace: "Use Library", kpi_adapt: "Adapt Idea", kpi_unverified: "Unverified",
-      top3_title: "Top 3 Worth Doing", top3_sub: "Ranked by impact, risk, and effort",
+      top3_title: "Top recommendations (up to 3)", top3_sub: "Ranked by impact, risk, and effort",
       no_top3: "No verified actionable recommendations yet.",
       badge_replace: "Don't Reinvent: Use Library", badge_gpl: "GPL/AGPL: Ideas Only, No Copy", badge_archived: "Archived Repo",
       q_prob: "What's wrong now", q_gain: "Expected gain", q_cost: "Trade-off & cost",
       adopt_title: "Ready-to-Use Libraries", rest_title: "Other Verified Suggestions", unverified_title: "Unverified / Needs Check", rejected_title: "No Action",
+      pending_count: (n) => n + " pending", accept_count: (n) => n + " ready for review",
+      go_accept: "Review now", copy_ok: "Copied ✓", failed_log: "View failure log",
+      resume_budget: "Budget used up. Copy and run the resume command with the increased limit.",
       copy: "Copy", copied: "Copied to clipboard", detail: "Evidence & Details", view_plan_md: "View Plan Brief", view_patrol_md: "View Patrol Report",
       unverified_link: "Unverified URL",
       progress_title: "Live Event Stream", progress_empty: "No events.jsonl entries recorded.",
       comp_title: "Competitor Comparison", comp_empty: "No verified competitors found.", gap_title: "Feature Gaps from Competitors",
       patrol_title: "Patrol Changes", patrol_empty_title: "No Patrol Records Yet",
       patrol_empty_body: "Patrol tracks new library releases, archival, license changes, and local edits with zero model calls when unchanged. Copy the command below to start:",
+      patrol_waiting: (n) => n + " pending alerts will be prioritized on future patrols.",
       patrol_running_title: "Patrol In Progress", patrol_running_body: "Comparing project snapshot and tracked references; results will appear automatically when finished.",
       patrol_dry_title: "Patrol Dry Run", patrol_dry_body: "Preview run only; patrol baseline was not advanced and no notifications were emitted.",
       patrol_corrupt_title: "Patrol Data Missing or Corrupt", patrol_corrupt_body: "patrol.json is missing or truncated; cannot load patrol findings. Inspect the run folder or re-run patrol.",
@@ -175,7 +182,7 @@
       change_types: { new_version: "New Version", new_release: "New Release", stdlib_feature: "Stdlib Feature", archived: "Archived", license_changed: "License Changed", stale_maintenance: "Stale Upkeep", new_reference: "New Reference", evidence_changed: "Evidence Changed", new_candidate: "New Candidate", dependency_changed: "Dependency Changed" },
       plan_title: "Plans & Whitelist Approval", plan_empty_title: "No Plans Generated Yet",
       plan_empty_body: "Copy an `optiscout plan` command from Actions or Patrol cards to generate a self-contained brief; approval status will appear here.",
-      plan_stale: "Approval invalidated (plan edited or baseline drifted); re-approval required.",
+      plan_stale: "The plan has changed. Review it again before approving.",
       plan_stale_unapprovable: "This plan is stale and cannot currently be approved; repair or regenerate it.",
       plan_rejected_note: "Plan rejected",
       plan_status: { pending: "Pending", draft: "Pending", approved: "Approved", rejected: "Rejected", stale: "Stale" },
@@ -192,7 +199,6 @@
       plan_resume_btn: "Resume Improve",
       plan_adopt_btn: "Adopt & Merge",
       plan_adopt_hint: "Fast-forward merge only, no push. Keep your working tree clean first.",
-      plan_adopt_stale_hint: "Main branch moved; terminal will guide you to replan on the latest HEAD.",
       plan_discard_btn: "Discard & Clean",
       plan_clean_btn: "Clean Worktree (keeps merged code)",
       plan_merged_to: (b) => (b ? `Merged into ${b} ✓` : "Merged ✓"),
@@ -205,7 +211,7 @@
       plan_allow_delete: "May Delete",
       plan_checks_title: (n) => `Automatic Checks (${n})`,
       plan_checks_none: "No automatic checks (manual acceptance only)",
-      plan_check_kind: { metric: "Metric", guard: "Guard", verify: "Verify" },
+      plan_check_kind: { metric: "Metric", guard: "Guard", verify: "Verify", compare: "Compare" },
       plan_metric_max: "Higher is better",
       plan_metric_min: "Lower is better",
       plan_metric_delta: (d) => (Number(d) > 0 ? `Min gain ≥ ${d}` : "Min gain > 0"),
@@ -551,6 +557,22 @@
     return cmdRow(v.resume_cmd, T("copy"), { primary: true });
   }
 
+  // 数字、横幅和排序使用同一套门槛，已完成或无下一步命令的方案不计入待办。
+  function planQueue(v) {
+    const byPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
+    return (v.plans || []).map((p) => {
+      const imp = byPlan.get(p.id);
+      let rank = 3;
+      if (canRunActions(v) && !imp?.tamper_warning) {
+        if (imp?.status === "done" && imp.adopt_cmd) rank = 0;
+        else if (imp?.status === "partial" && imp.resume_cmd) rank = 1;
+        else if (!imp && ((p.status === "approved" && p.improve_cmd) ||
+          (["pending", "draft", "stale"].includes(p.status) && p.approve_cmd))) rank = 2;
+      }
+      return { p, imp, rank };
+    });
+  }
+
   function renderBanner(v) {
     const out = [];
     if (v.tamper_warning) {
@@ -569,7 +591,12 @@
     // M4：严格区分“可审批方案”与“已失效需修复（不可直接批准）方案”，已有改进记录的方案不重复提醒审批
     const impByPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
     const approvablePlans = (v.plans || []).filter((p) => !impByPlan.has(p.id) && (p.status === "pending" || p.status === "draft" || p.status === "stale") && !!p.approve_cmd);
-    const brokenPlans = (v.plans || []).filter((p) => !impByPlan.has(p.id) && p.status === "stale" && !p.approve_cmd);
+    const brokenPlans = (v.plans || []).filter((p) => impByPlan.get(p.id)?.action_blocked ||
+      (!impByPlan.has(p.id) && p.status === "stale" && !p.approve_cmd));
+    const ready = planQueue(v).filter(({ rank }) => rank === 0).length;
+    if (ready) {
+      out.push(`<div class="banner info accept-banner"><div class="banner-icon">✓</div><div class="banner-body"><b>${esc(T("accept_count", ready))}</b></div><button class="btn primary" data-act="tab" data-tab="plans" data-review="1">${esc(T("go_accept"))}</button></div>`);
+    }
     if (approvablePlans.length) {
       out.push(`<div class="banner warn"><div class="banner-icon">P</div><div class="banner-body"><b>${esc(T("pending_plans_title"))}（${approvablePlans.length}）</b><p>${esc(T("pending_plans_tip"))}</p></div></div>`);
     }
@@ -585,13 +612,13 @@
     const evN = (v.events || []).length;
     const compN = (r.competitors || []).length;
     const patrolN = ((v.patrol || {}).changes || []).length;
-    const planN = (v.plans || []).length;
+    const planN = planQueue(v).filter(({ rank }) => rank < 3).length;
     const tabs = [
       { id: "actions", label: T("tab_actions"), n: topN || (r.items || []).length },
       { id: "progress", label: T("tab_progress"), n: evN },
       { id: "competitors", label: T("tab_competitors"), n: compN },
       { id: "patrol", label: T("tab_patrol"), n: patrolN },
-      { id: "plans", label: T("tab_plans"), n: planN },
+      { id: "plans", label: T("tab_plans"), n: planN && T("pending_count", planN), cls: planN ? "has-tasks" : "" },
       { id: "report", label: T("tab_report"), n: 0 },
       { id: "overview", label: T("tab_overview"), n: 0, cls: "overview" },
     ];
@@ -748,6 +775,9 @@
     } else if (p.is_initial_baseline && !v.dry) {
       banners.push(`<div class="banner info"><div class="banner-icon">i</div><div class="banner-body"><b>首次基线</b><p>${esc(T("patrol_init"))}</p></div></div>`);
     }
+    if (pState === "done" && p.pending_count > 0) {
+      banners.push(`<div class="banner info" style="margin-bottom:10px"><div class="banner-icon">i</div><div class="banner-body"><b>${esc(T("patrol_waiting", p.pending_count))}</b></div></div>`);
+    }
     const renderGroup = (title, rows, tone) => {
       if (!rows.length) return "";
       const allowCmds = pState === "done" && canRunActions(v) && !v.dry;
@@ -864,7 +894,13 @@
 
     if (imp) {
       const st = imp.status;
-      if (st === "adopted") {
+      if (imp.action_blocked) {
+        states[0].state = "stopped";
+        states[0].tone = "bad";
+        chipCls = "bad";
+        chipLabel = TM("plan_stage", p.status === "rejected" ? "rejected" : "stale");
+        terminal = { cls: "bad", icon: "!", label: chipLabel };
+      } else if (st === "adopted") {
         for (let i = 0; i < 4; i++) states[i].state = "done";
         states[4].state = "current";
         states[4].tone = "ok";
@@ -977,6 +1013,10 @@
     }
 
     const st = imp.status;
+    if (imp.action_blocked) {
+      const discardRow = imp.discard_cmd ? cmdRow(imp.discard_cmd, imp.discard_label || T("plan_discard_btn")) : "";
+      return `<div class="plan-next tone-warn">${kicker}<p class="plan-next-hint">${esc(imp.action_blocked)}</p>${discardRow}</div>`;
+    }
     if (st === "running") {
       return `<div class="plan-next tone-accent">${kicker}<p class="plan-next-status"><i class="dot st-running"></i>${esc(T("plan_improving_hint"))}</p></div>`;
     }
@@ -989,9 +1029,8 @@
     if (st === "done") {
       const adoptRow = imp.adopt_cmd ? cmdRow(imp.adopt_cmd, T("plan_adopt_btn"), { primary: true }) : "";
       const hint = adoptRow ? `<p class="plan-next-hint">${esc(T("plan_adopt_hint"))}</p>` : "";
-      const staleHint = p.status === "stale" ? `<p class="plan-next-hint warn-txt">${esc(T("plan_adopt_stale_hint"))}</p>` : "";
       const discardRow = imp.discard_cmd ? cmdRow(imp.discard_cmd, T("plan_discard_btn")) : "";
-      return `<div class="plan-next tone-ok">${kicker}${adoptRow}${hint}${staleHint}${discardRow}</div>`;
+      return `<div class="plan-next tone-ok">${kicker}${adoptRow}${hint}${discardRow}</div>`;
     }
     if (st === "adopted") {
       const mergedLine = `<div class="plan-merged-ok">${esc(T("plan_merged_to", adoptedBranch(imp)))}</div>`;
@@ -1028,12 +1067,25 @@
     const metric = (p.metric && typeof p.metric === "object") ? p.metric : {};
     if (metric.command) {
       const dirLbl = metric.direction === "min" ? T("plan_metric_min") : T("plan_metric_max");
-      const deltaLbl = T("plan_metric_delta", metric.min_delta ?? 0);
+      const deltaLbl = metric.sampling === "python_timeit_v1"
+        ? (lang === "zh" ? "至少快 5%，且达到波动门槛" : "≥5% faster and above timing noise")
+        : T("plan_metric_delta", metric.min_delta ?? 0);
       items.push({
         kind: "metric",
         cmd: String(metric.command),
         note: typeof notes.metric === "string" ? notes.metric.trim() : "",
         meta: `<span class="chip info">${esc(dirLbl)}</span><span class="chip mono">${esc(deltaLbl)}</span>`,
+      });
+    }
+    if (p.comparison_note && p.comparison) {
+      items.push({
+        kind: "compare",
+        note: p.comparison_note,
+        meta: "",
+        toggle: lang === "zh" ? "看输入" : "Inputs",
+        cmd: (lang === "zh" ? "用于生成对照的原始输入" : "Seed inputs") + "\n" +
+          JSON.stringify(p.comparison.seeds || []) + "\n\n" +
+          (lang === "zh" ? "对照输入指纹 " : "Input digest ") + String(p.comparison.inputs_sha256 || ""),
       });
     }
     const guards = Array.isArray(metric.guards) ? metric.guards : [];
@@ -1066,7 +1118,7 @@
       const kindChip = `<span class="chip ${kindCls}">${esc(TM("plan_check_kind", it.kind))}</span>`;
       if (it.note) {
         return `<details class="check-item">
-          <summary class="check-row">${kindChip}<span class="check-note">${esc(it.note)}</span>${it.meta}<span class="check-toggle">${esc(T("plan_view_cmd"))}</span></summary>
+          <summary class="check-row">${kindChip}<span class="check-note">${esc(it.note)}</span>${it.meta}<span class="check-toggle">${esc(it.toggle || T("plan_view_cmd"))}</span></summary>
           <pre class="check-cmd"><code>${esc(it.cmd)}</code></pre>
         </details>`;
       }
@@ -1078,6 +1130,10 @@
 
     const checksHtml = `<div class="plan-subblock plan-checks">
       <div class="plan-subhead"><span>${esc(items.length ? T("plan_checks_title", items.length) : T("plan_checks_none"))}</span>${toggleAllBtn}</div>
+      ${p.measurement_note ? `<p class="warn-txt">${esc(p.measurement_note)}</p>` : ""}
+      ${p.comparison?.count ? `<p class="muted">${esc(lang === "zh"
+        ? "批准后会在独立工作树中额外调用被测函数。请确认它不会修改文件、访问网络或依赖全局状态。"
+        : "Approval allows extra calls in the worktree. Check for file writes, network access and shared state.")}</p>` : ""}
       ${checkRows ? `<div class="check-list">${checkRows}</div>` : ""}
     </div>`;
 
@@ -1102,6 +1158,20 @@
       ${(p.prohibitions || []).length ? `<p><b>${esc(T("plan_prohibitions"))}：</b>${esc(p.prohibitions.join("；"))}</p>` : ""}
       ${(p.stop_conditions || []).length ? `<p><b>${esc(T("plan_stop_label"))}：</b>${esc(p.stop_conditions.join("；"))}</p>` : ""}
     `;
+  }
+
+  function comparisonCoverage(info) {
+    if (!info?.normal_max_lengths) return "";
+    const parts = [];
+    for (const [kind, label, unit, desc] of [["list", "列表", "项", "list items"], ["str", "文本", "个字符", "characters"]]) {
+      const size = info.normal_max_lengths[kind];
+      if (Number.isInteger(size) && size >= 0) {
+        parts.push(lang === "zh" ? `正常返回的${label}输入最长 ${size} ${unit}` : `Longest successful input: ${size} ${desc}`);
+      } else if (Number.isInteger(info.max_lengths?.[kind])) {
+        parts.push(lang === "zh" ? `含${label}的输入均抛出异常` : `All calls with a ${kind === "str" ? "string" : "list"} raised exceptions`);
+      }
+    }
+    return parts.length ? `<div class="muted">${esc(parts.join(" · "))}</div>` : "";
   }
 
   function renderImprovementSection(p, imp, stageInfo) {
@@ -1142,7 +1212,16 @@
         const isBase = r.round === 0;
         const rLbl = isBase ? T("imp_round_base") : T("imp_round_n", r.round);
         const attemptVal = (typeof r.attempt === "string" && r.attempt.trim()) ? r.attempt : "—";
-        const metricVal = r.metric != null ? String(r.metric) : "—";
+        const scale = r.metric < .001 ? [1e6, " ns"] : r.metric < 1 ? [1e3, " µs"] : [1, " ms"];
+        const metricVal = r.metric == null ? "—" : r.mad_ms != null
+          ? (Number(r.metric) * scale[0]).toPrecision(4) + scale[1] : String(r.metric);
+        const comparison = r.comparison;
+        const compared = comparison?.status === "baseline" ? (lang === "zh" ? "记录原版" : "Baseline") :
+          comparison?.status === "matched" ? (lang === "zh" ? "与原版一致" : "Matched") : "";
+        const exceptionNote = comparison?.exceptions > 0
+          ? (lang === "zh" ? `，其中 ${comparison.exceptions} 组异常只比类型` : ` (${comparison.exceptions} exceptions, type only)`)
+          : "";
+        const compareNote = compared ? `<div class="muted">${esc(comparison.count)} ${lang === "zh" ? "组" : "cases"} · ${esc(compared + exceptionNote)}</div>` : "";
         const decChip = isBase
           ? `<span class="chip">${esc(T("imp_round_base"))}</span>`
           : r.kept
@@ -1160,7 +1239,7 @@
           <td class="col-attempt">${appliedTag}${esc(attemptVal)}</td>
           <td class="mono col-metric">${esc(metricVal)}</td>
           <td class="col-decision">${decChip}</td>
-          <td class="col-reason">${esc(r.reason || "—")}${pivotTag}</td>
+          <td class="col-reason">${esc(r.reason || "—")}${pivotTag}${compareNote}${comparisonCoverage(comparison)}</td>
         </tr>`;
       }).join("");
       const earlyStop = imp.early_stop_reason || (rounds.find((r) => r.early_stop) || {}).early_stop || "";
@@ -1176,10 +1255,22 @@
 
     // 验证 + 交叉审查
     const ver = mapVerification(imp.verification);
+    const rolledBack = imp.status === "failed" && String(imp.verification).startsWith("已回退");
+    if (rolledBack) {
+      ver.cls = "warn";
+      ver.label = lang === "zh" ? imp.verification : "Reverted, no candidate to accept";
+    }
+    if (p.metric?.sampling === "python_timeit_v1" && String(imp.verification).startsWith("无自动验证")) {
+      if (rounds.some((r) => r.kept && r.round > 0 && r.mad_ms != null)) {
+        ver.label = lang === "zh" ? "已核对计时样例，仍需人工验收" : "Timing cases checked, manual acceptance required";
+      } else if (imp.status === "failed") {
+        ver.label = lang === "zh" ? "未保留改动，无需验收" : "Reverted, no review needed";
+      }
+    }
     const rev = (imp.review && typeof imp.review === "object") ? imp.review : null;
     const revKey = rev && rev.verdict ? String(rev.verdict) : "pending";
     const revCls = revKey === "pass" ? "ok" : revKey === "rework" ? "warn" : revKey === "reject" ? "bad" : "";
-    const revLbl = TM("imp_review_verdict", revKey);
+    const revLbl = rolledBack && !rev ? (lang === "zh" ? "未送审" : "Skipped") : TM("imp_review_verdict", revKey);
     const issues = (rev && Array.isArray(rev.issues)) ? rev.issues : [];
     const issuesHtml = rev
       ? (issues.length
@@ -1190,9 +1281,14 @@
         : `<p class="muted" style="font-size:12.5px">${esc(T("imp_review_none"))}</p>`)
       : "";
 
+    const logBtn = imp.failed_log
+      ? `<button class="btn" data-act="file" data-path="${esc(imp.failed_log)}" data-title="${esc(T("failed_log"))}">${esc(T("failed_log"))}</button>`
+      : "";
+    const summary = imp.status === "partial" && / --max-(calls|input-chars) \d+/.test(imp.resume_cmd || "")
+      ? T("resume_budget") : imp.summary;
     const verRevHtml = `<div class="imp-vr">
       <div class="imp-vr-row">
-        <span class="imp-lbl">${esc(T("imp_verify_title"))}</span><span class="chip ${ver.cls} strong">${esc(ver.label)}</span>
+        <span class="imp-lbl">${esc(T("imp_verify_title"))}</span><span class="chip ${ver.cls} strong">${esc(ver.label)}</span>${logBtn}
         <span class="imp-lbl" style="margin-left:10px">${esc(T("imp_review_title"))}</span><span class="chip ${revCls} strong">${esc(revLbl)}</span>
       </div>
       ${issuesHtml}
@@ -1200,7 +1296,7 @@
 
     // 人工验收（最多 3 条）
     const manualItems = (Array.isArray(imp.manual_acceptance) && imp.manual_acceptance.length ? imp.manual_acceptance : (p.manual_acceptance || [])).slice(0, 3);
-    const manualHtml = manualItems.length ? `<div class="imp-sub">
+    const manualHtml = !imp.action_blocked && !rolledBack && manualItems.length ? `<div class="imp-sub">
       <div class="imp-lbl">${esc(T("imp_manual_title"))}</div>
       <ul class="plain-list">${manualItems.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
     </div>` : "";
@@ -1240,7 +1336,7 @@
         ${evBtn}
       </div>
       ${tamperBanner}
-      ${imp.summary && !imp.tamper_warning ? `<p class="imp-summary">${esc(imp.summary)}</p>` : ""}
+      ${summary && !imp.action_blocked && !imp.tamper_warning && !["adopted", "failed"].includes(imp.status) ? `<p class="imp-summary">${esc(summary)}</p>` : ""}
       ${changesHtml}
       ${roundsHtml}
       ${verRevHtml}
@@ -1250,13 +1346,11 @@
   }
 
   function renderPlansTab(v) {
-    const plans = v.plans || [];
+    const plans = planQueue(v).sort((a, b) => a.rank - b.rank);
     if (!plans.length) {
       return `<div class="slot-empty"><h3>${esc(T("plan_empty_title"))}</h3><p>${esc(T("plan_empty_body"))}</p></div>`;
     }
-    const impByPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
-    return `<div class="sec-title"><h2>${esc(T("plan_title"))}</h2><small>${plans.length} 份方案</small></div><div class="action-list">${plans.map((p) => {
-      const imp = impByPlan.get(p.id) || null;
+    return `<div class="sec-title"><h2>${esc(T("plan_title"))}</h2><small>${plans.length} 份方案</small></div><div class="action-list">${plans.map(({ p, imp }) => {
       const stageInfo = planStageInfo(p, imp);
       const srcChip = p.patrol_change_id
         ? `<span class="chip indigo mono">${esc(T("plan_source_patrol"))} ${esc(p.patrol_change_id)}</span>`
@@ -1307,6 +1401,8 @@
   function renderRail(v) {
     const p = v.profile || {};
     const git = p.git || {};
+    const coverage = p.excerpt_coverage;
+    const usage = v.state?.model_usage;
     const dirtyLabel = git.dirty === true ? T("dirty_yes") : git.dirty === false ? T("dirty_no") : T("dirty_unk");
     const langs = Object.entries(p.languages || {}).sort((a, b) => (b[1].lines || 0) - (a[1].lines || 0));
     const totalLines = langs.reduce((s, [, d]) => s + (Number(d.lines) || 0), 0) || 1;
@@ -1339,6 +1435,9 @@
         <div class="stat-card">
           <div class="stat-kv"><span>${esc(T("f_files"))}</span><b class="mono">${esc(p.files ?? "—")}</b></div>
           <div class="stat-kv"><span>${esc(T("f_lines"))}</span><b class="mono">${esc(p.lines ?? "—")}</b></div>
+          ${coverage ? `<div class="stat-kv"><span>${lang === "zh" ? "含正文摘录" : "With excerpts"}</span><b class="mono">${esc(coverage.files)}/${esc(coverage.total)}</b></div>` : ""}
+          ${coverage?.indexed_only ? `<div class="stat-kv"><span>${lang === "zh" ? "仅列路径" : "Paths only"}</span><b class="mono">${esc(coverage.indexed_only)}</b></div>` : ""}
+          ${usage ? `<div class="stat-kv"><span>${lang === "zh" ? "本次模型调用" : "Model calls"}</span><b class="mono">${esc(usage.calls)}</b></div><div class="stat-kv"><span>${lang === "zh" ? "输入字符" : "Input characters"}</span><b class="mono">${esc(usage.input_chars)}</b></div>` : ""}
           <div class="stat-kv"><span>${esc(T("f_license"))}</span><b>${esc(p.license || "未知")}</b></div>
           <div class="stat-kv"><span>${esc(T("f_git"))}</span><b class="mono">${esc(git.head ? String(git.head).slice(0, 10) : "无")}</b></div>
           <div class="stat-kv"><span>${esc(T("f_dirty"))}</span><b>${esc(dirtyLabel)}</b></div>
@@ -1583,7 +1682,11 @@
     const act = a.dataset.act;
     if (act === "select") selectRun(a.dataset.id);
     else if (act === "proj") { S.projFilter = a.dataset.key || ""; renderSidebar(); }
-    else if (act === "tab") { if (!S.view) return; S.tab = a.dataset.tab; S.explicitTab = true; setHash(); renderTabs(S.view); renderView(); }
+    else if (act === "tab") {
+      if (!S.view) return;
+      S.tab = a.dataset.tab; S.explicitTab = true; setHash(); renderTabs(S.view); renderView();
+      if (a.dataset.review) $("#view .plan-card")?.scrollIntoView({ block: "start" });
+    }
     else if (act === "item") openItemDrawer(a.dataset.id);
     else if (act === "file") openDrawer({ title: a.dataset.title || a.dataset.path, sub: a.dataset.path, tabs: [{ id: "file", label: T("d_file"), path: a.dataset.path }] }, "file");
     else if (act === "dtab") { if (S.drawer) { S.drawer.active = a.dataset.id; renderDrawer(); } }
@@ -1598,7 +1701,14 @@
     } else if (act === "copy") {
       const txt = a.dataset.copy || "";
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).then(() => toast(T("copied")), () => toast(txt));
+        navigator.clipboard.writeText(txt).then(() => {
+          const label = a.dataset.originalLabel || a.textContent;
+          a.dataset.originalLabel = label;
+          a.textContent = T("copy_ok");
+          clearTimeout(a.copyTimer);
+          a.copyTimer = setTimeout(() => { a.textContent = label; }, 1500);
+          toast(T("copied"));
+        }, () => toast(txt));
       } else toast(txt);
     } else if (act === "theme") {
       theme = theme === "dark" ? "light" : "dark";

@@ -38,10 +38,49 @@ class PlanTests(BatchCase):
         self.put("project/main.py", "print(2)")
         self.assertIn("基线已漂移", verify_plan_approval(self.folder, pid)[1])
         self.assertEqual(list_plans(self.folder)[0]["effective_status"], "stale")
-        approve_plan(self.folder, pid)
-        self.assertTrue(verify_plan_approval(self.folder, pid)[0])
+        ledger = (self.folder / "plan_approvals.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "基线已漂移"):
+            approve_plan(self.folder, pid)
+        self.assertEqual((self.folder / "plan_approvals.json").read_bytes(), ledger)
+        self.assertFalse(verify_plan_approval(self.folder, pid)[0])
         with patch("optiscout.plan.git", return_value="b" * 40):
             self.assertIn("基线已漂移", verify_plan_approval(self.folder, pid)[1])
+
+    def test_stale_evidence_cannot_be_replanned_or_approved(self):
+        from optiscout.webui import run_view
+        row = plan(self.folder, cfg=self.cfg)
+        self.put("project/main.py", "print(123)")
+        with patch.object(Backend, "call", side_effect=AssertionError("不要重派模型")):
+            with self.assertRaisesRegex(ValueError, "重新侦察"):
+                plan(self.folder, cfg=self.cfg)
+        with self.assertRaisesRegex(ValueError, "漂移"):
+            approve_plan(self.folder, row["id"])
+        self.assertFalse((self.folder / "plan_approvals.json").exists())
+        self.assertFalse(run_view(self.cfg, self.folder)["plans"][0]["approve_cmd"])
+
+    def test_new_head_requires_new_plan(self):
+        doc = plan(self.folder, cfg=self.cfg)
+        md = self.folder / doc["md_file"]
+        original = md.read_bytes()
+        with patch("optiscout.plan.git", return_value="1" * 40):
+            with self.assertRaisesRegex(ValueError, "漂移"):
+                approve_plan(self.folder, doc["id"])
+            self.assertEqual(original, md.read_bytes())
+            new = plan(self.folder, cfg=self.cfg)
+            self.assertNotEqual(doc["id"], new["id"])
+            self.assertIn("1" * 40, (self.folder / new["md_file"]).read_text(encoding="utf8"))
+
+    def test_old_markdown_baseline_mismatch_is_not_approved(self):
+        from optiscout.plan import _digest
+        doc = plan(self.folder, cfg=self.cfg)
+        md = self.folder / doc["md_file"]
+        md.write_text(md.read_text(encoding="utf8").replace(doc["baseline_files_digest"], "0" * 64),
+                      encoding="utf8")
+        doc["content_digest"] = _digest(doc, md)
+        save(md.with_suffix(".json"), **doc)
+        with self.assertRaisesRegex(ValueError, "基线不一致"):
+            approve_plan(self.folder, doc["id"])
+        self.assertFalse((self.folder / "plan_approvals.json").exists())
 
     def test_untrusted_approval_gpl_and_ledger(self):
         self.script["planner"].update(status="approved", approval={"decision": "approved"}, refs=[])

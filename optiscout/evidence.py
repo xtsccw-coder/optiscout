@@ -1,6 +1,7 @@
 """改进断点和给人看的证据共用一份数据。"""
 import json
 
+from .differential import coverage_note
 from .common import save
 from .pipeline import now
 from .privacy import safe_data
@@ -40,7 +41,18 @@ def markdown(s):
     for row in s["rounds"]:
         decision = "保留" if row["kept"] else "未保留"
         lines.append(f"- 第 {row['round']} 轮　{decision}　{text(row['reason'])}")
+        if info := row.get("comparison"):
+            status = {"baseline": "记录原版", "matched": "与原版一致", "different": "发现差异",
+                      "unstable": "无法稳定复现", "invalid": "检查失败"}.get(info.get("status"), "待核实")
+            lines.append(f"  - 原版对照　{status}，共 {info['count']} 组，耗时 {info['seconds']} 秒")
+            if info.get("exceptions"):
+                lines.append(f"  - 其中 {info['exceptions']} 组抛出异常，只比较异常类型")
+            if coverage := coverage_note(info):
+                lines.append("  - " + text(coverage))
+            if info.get("inputs_sha256"):
+                lines.append("  - 输入指纹　" + text(info["inputs_sha256"]))
         for key, label in (("attempt", "尝试"), ("metric", "指标"), ("commit", "提交"),
+                           ("mad_ms", "耗时中位绝对偏差（毫秒）"), ("required_delta_ms", "最低改善（毫秒）"),
                            ("pivot_applied", "换思路"), ("pivot", "触发换思路"), ("fork", "换思路（旧版）"),
                            ("early_stop", "提前结束"), ("rejected_tree", "被拒绝的树")):
             val = row.get(key)

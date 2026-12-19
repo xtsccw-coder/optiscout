@@ -6,16 +6,18 @@ import shlex
 import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from . import benchmark, differential
 from .common import ID_RE, check_path, config, digest, number, read, save, write_lock
 from .pipeline import Pipeline, RunOptions, now
 from .privacy import redact, safe_data
 from .records import extract_resume_options, optional
 from .report import reference_view, text, value
 from .scan import git
+from .scout import has_assessment
 from .winutil import fs_path
 
 MODIFIED = "计划内容已修改，原批准已失效，请重新审批"
-DRIFT = "目标项目基线已漂移，原批准已失效，请重新审批"
+DRIFT = "目标项目基线已漂移，旧任务书不能直接批准。请重新定方案，若证据文件已变化请先重新侦察"
 TEXT = ("title", "goal", "background", "rationale", "problem", "expected_gain", "cost")
 LISTS = ("files", "allowed_scope", "rejected_alternatives", "steps", "prohibitions",
          "verify_commands", "manual_acceptance", "stop_conditions")
@@ -77,7 +79,7 @@ def _source(folder, state, only, from_patrol):
             raise ValueError("请先完成同一批候选与参考的核实")
         if not only:
             eligible = {c["id"] for c in references["cards"] if c.get("status") == "verified"
-                        and c.get("verdict") != "no_action"}
+                        and c.get("verdict") != "no_action" and has_assessment(c)}
             ranked = sorted(data["candidates"] + data.get("feature_gaps", []), key=value, reverse=True)
             only = next((c["id"] for c in ranked if c["id"] in eligible and c.get("status") == "verified"
                          and c.get("lifecycle_status", "open") == "open"), None)
@@ -91,6 +93,8 @@ def _source(folder, state, only, from_patrol):
             or candidate.get("lifecycle_status", "open") != "open" or candidate.get("secret_type")
             or card.get("id") != candidate.get("id")):
         raise ValueError("候选不存在、已关闭或候选与参考卡片未核实")
+    if not from_patrol and card.get("verdict") != "no_action" and not has_assessment(card):
+        raise ValueError("建议的收益或代价尚未核实，请重新评审后再定方案")
     license_id = (optional(folder / "profile.json") or {}).get("license")
     if not isinstance(refs, list) or any(not isinstance(r, dict) for r in refs):
         raise ValueError("参考链接未核实")
@@ -184,6 +188,11 @@ def _validate_metric(m):
     if not isinstance(m, dict) or m.get("direction") not in ("min", "max"):
         raise ValueError("metric.direction 必须是 min 或 max")
     number(m.get("min_delta", 0), "metric.min_delta", zero=True)
+    if "sampling" in m and (m["sampling"] != benchmark.SAMPLING or m["direction"] != "min"
+                           or m.get("json_path") != "ms" or m.get("min_delta", 0) != 0):
+        raise ValueError("自动计时应以毫秒为单位，使用内置的波动门槛")
+    if "comparison" in m:
+        raise ValueError("原版对照不能代替指标或写入自定义 metric")
     if not isinstance(m.get("guards", []), list):
         raise ValueError("metric.guards 必须是命令数组")
     if not isinstance(m.get("command"), str) or ("regex" in m) == ("json_path" in m):
@@ -196,6 +205,10 @@ def _validate_metric(m):
             re.compile(pattern)
         except re.error as exc:
             raise ValueError("指标正则无效") from exc
+
+
+class CommandFormatError(ValueError):
+    """只把固定的格式要求交回方案员，不转发命令正文。"""
 
 
 class MeasurementConflict(ValueError):
@@ -377,6 +390,8 @@ def measurement_issues(doc):
 
 
 def _validate(obj, root, *, check_measurements=True):
+    if "comparison" in obj:
+        differential.validate(obj["comparison"])
     for key in TEXT:
         if not isinstance(obj.get(key), str) or not obj[key].strip():
             raise ValueError(f"计划缺少 {key}")
@@ -394,6 +409,9 @@ def _validate(obj, root, *, check_measurements=True):
         _path(root, name)
         scope.append(PurePosixPath(name.replace("\\", "/")))
     for kind, cmd in plan_commands(obj):
+        if (isinstance(cmd, str) and re.search(r"[\r\n\t]", cmd) and redact(cmd) == cmd
+                and "[疑似密钥:" not in cmd):
+            raise CommandFormatError(f"{kind}命令须为单行文本，不能含换行或制表符。请用单行断言或已有测试")
         if (not isinstance(cmd, str) or not cmd.strip() or re.search(r"[\x00-\x1f\x7f]", cmd)
                 or redact(cmd) != cmd or "[疑似密钥:" in cmd):
             raise ValueError(f"{kind}命令须为不含密钥或控制符的单行文本")
@@ -418,19 +436,53 @@ def _validate(obj, root, *, check_measurements=True):
         return warnings
 
 
+def _check_evidence(folder, root, candidate):
+    """证据来自上次扫描。仅核对引用文件，允许无关提交后另建计划。"""
+    locations = candidate.get("locations", [])
+    if not locations:
+        return
+    hashes = read(folder / "profile.json").get("file_hashes", {})
+    for name in {loc.rpartition(":")[0] for loc in locations}:
+        path = _path(root, name)
+        if path.is_file() and hashes.get(name):
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == hashes[name]:
+                    continue
+        raise ValueError(f"证据文件 {name} 已变化或无法核实，请重新侦察后再定方案")
+
+
 def _baseline(root, obj):
     if not root.is_dir():
         raise ValueError(DRIFT)
     hashes = {}
-    for name in obj["files"]:
+    sources = obj.get("example_sources", {})
+    if not isinstance(sources, dict):
+        raise ValueError("测试样例来源格式错误")
+    for name in dict.fromkeys([*obj["files"], *sources]):
         path = _path(root, name)
         if path.is_file():
             with path.open("rb") as stream:
                 hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
         else:
             hashes[name] = None
+        if name in sources and hashes[name] != sources[name]:
+            raise ValueError(f"测试文件 {name} 已变化，请重新侦察后再定方案")
     return dict(baseline_head=git(root, "rev-parse", "HEAD") or None,
                 baseline_files_digest=digest([str(root), hashes]))
+
+
+def _check_baseline(root, doc, md):
+    if any(doc.get(k) != v for k, v in _baseline(root, doc).items()):
+        raise ValueError(DRIFT)
+    # 旧版重批时可能只刷新 JSON，正文仍指向另一份代码。
+    lines = md.read_text(encoding="utf-8").splitlines()
+    spec = doc.get("comparison")
+    markers = [line for line in lines if line.startswith("- 原版对照清单 ")]
+    if markers != (["- 原版对照清单 " + digest(spec)] if spec else []):
+        raise ValueError("原版对照清单与任务书不一致，请重新定方案")
+    if ("- HEAD " + (doc["baseline_head"] or "无") not in lines
+            or "- 文件摘要 " + doc["baseline_files_digest"] not in lines):
+        raise ValueError("任务书与记录中的项目基线不一致，请重新定方案")
 
 
 def _digest(doc, md):
@@ -484,16 +536,29 @@ def _markdown(doc):
     notes = doc.get("command_notes") if isinstance(doc.get("command_notes"), dict) else {}
     if doc.get("allow_delete"):
         section("明确允许删除", doc["allow_delete"])
+    if doc.get("measurement_note"):
+        lines.extend(["", "## 测量与行为核对", "", text(doc["measurement_note"])])
+    if doc.get("example_sources"):
+        section("样例来源（只读，不扩大修改范围）", doc["example_sources"])
     if m := doc.get("metric"):
         lines.extend(["", "## 实验指标", ""])
         m_note = notes.get("metric").strip() if isinstance(notes.get("metric"), str) else ""
         cmd_block("指标命令", m["command"], m_note)
         lines.append("- 提取规则　" + text(str(m.get("regex", m.get("json_path")))))
-        lines.append(f"- 方向 {m['direction']}，最小改善 {m.get('min_delta', 0)}")
+        if m.get("sampling") == benchmark.SAMPLING:
+            lines.append("- 毫秒，越小越好。最低改善为上次最佳值的 5% 与两组较大中位绝对偏差的 3 倍中的较大值。")
+        else:
+            lines.append(f"- 方向 {m['direction']}，最小改善 {m.get('min_delta', 0)}")
         g_notes = notes.get("guards") if isinstance(notes.get("guards"), list) else []
         for idx, g in enumerate(m.get("guards", [])):
             g_note = g_notes[idx].strip() if idx < len(g_notes) and isinstance(g_notes[idx], str) else ""
             cmd_block("Guard", g, g_note)
+    if comparison := doc.get("comparison"):
+        lines.extend(["", "## 原版对照", "", text(differential.note(comparison)),
+                      "- 批准后用独立解释器调用工作树中的函数。请确认额外输入不会产生副作用。",
+                      "- 原版对照清单 " + digest(comparison),
+                      "- 对照输入指纹 " + comparison["inputs_sha256"],
+                      "- 内置检查程序指纹 " + comparison["worker_sha256"]])
     lines.extend(["", "## 9. 验证与人工验收", ""])
     lines.extend(_warning_lines(doc))
     v_notes = notes.get("verify_commands") if isinstance(notes.get("verify_commands"), list) else []
@@ -506,13 +571,95 @@ def _markdown(doc):
     return "\n".join(lines) + "\n"
 
 
-def _planner_doc(result, root):
+def _local_examples(spec, targets, root, folder):
+    hashes = read(folder / "profile.json").get("file_hashes", {}) if folder else {}
+    return benchmark.project_cases(spec, targets, root, _path, hashes)
+
+
+def _standalone_comparison(spec, targets, root, folder, limit):
+    """未自动计时时，只有方案明确指定纯函数和种子才能启用对照。"""
+    if not targets or not isinstance(spec, dict) or set(spec) != {"module", "function", "inputs"}:
+        raise ValueError("python_compare 需要可对照的目标、module、function 和 inputs")
+    module, fn, seeds = spec["module"], spec["function"], spec["inputs"]
+    target = targets.get(f"{module}.{fn}")
+    if (not target or not isinstance(seeds, list) or not 2 <= len(seeds) <= 6
+            or any(not isinstance(s, list) or not target["min_args"] <= len(s) <= target["max_args"]
+                   for s in seeds)):
+        raise ValueError("原版对照需要证据所在的顶层纯函数和 2 至 6 组参数匹配的输入")
+    unique = {repr(args): args for args in seeds}
+    if len(unique) != len(seeds):
+        raise ValueError("原版对照需要 2 至 6 组不同的输入")
+    if limit == 0:
+        return None, {}
+    # 只补充已有断言的输入，答案始终来自获批基线。审批前不导入项目。
+    checks, sources = _local_examples(spec, targets, root, folder)
+    for case in [*target.get("examples", []), *checks]:
+        args = case["args"]
+        if target["min_args"] <= len(args) <= target["max_args"]:
+            unique.setdefault(repr(args), args)
+    return differential.build(module, fn, list(unique.values()), limit), sources
+
+
+def _planner_doc(result, root, *, timing_targets=None, comparison_targets=None, folder=None,
+                 comparison_limit=differential.DEFAULT_LIMIT):
     if not result:
         raise ValueError("方案员未启用或没有返回计划，请检查离线配置")
     doc = safe_data({k: result.get(k) for k in (*TEXT, *LISTS)})
     for key in ("metric", "allow_delete", "command_notes"):
         if result.get(key) is not None:
             doc[key] = safe_data(result[key])
+    if isinstance(doc.get("metric"), dict) and "sampling" in doc["metric"]:
+        raise ValueError("sampling 由工具生成，请通过 python_benchmark 提供计时样例")
+    if "comparison" in result or (isinstance(doc.get("metric"), dict) and "comparison" in doc["metric"]):
+        raise ValueError("comparison 由工具生成，不能从方案员答卷直接指定")
+    reason = result.get("comparison_reason")
+    if reason is not None and not isinstance(reason, str):
+        raise ValueError("comparison_reason 应为不适合原版对照的文字说明")
+    comparison_reason = " ".join(redact(reason).split())[:180] if isinstance(reason, str) else ""
+    if comparison_reason and (result.get("python_compare") is not None or result.get("python_benchmark") is not None):
+        raise ValueError("已说明不适合原版对照，comparison_reason 不能与自动对照或自动计时同时提供")
+    if result.get("python_compare") is not None:
+        if result.get("python_benchmark") is not None:
+            raise ValueError("请勿同时给 python_compare 和 python_benchmark")
+        comparison, sources = _standalone_comparison(result["python_compare"], comparison_targets,
+                                                     root, folder, comparison_limit)
+        if comparison:
+            doc["comparison"] = comparison
+        if sources:
+            doc["example_sources"] = sources
+    if "metric" not in doc and timing_targets is not None and result.get("python_compare") is None:
+        generated = None
+        if result.get("python_benchmark") is not None:
+            spec = result["python_benchmark"]
+            checks, sources = _local_examples(spec, timing_targets, root, folder)
+            generated = benchmark.generate(spec, timing_targets, test_cases=checks, comparison_limit=comparison_limit)
+            if sources:
+                doc["example_sources"] = sources
+        elif not result.get("measurement_reason") and not comparison_reason:
+            generated = benchmark.from_documentation(timing_targets, comparison_limit=comparison_limit)
+        if generated:
+            metric, note = generated
+            if comparison := metric.pop("comparison", None):
+                doc["comparison"] = comparison
+            doc["metric"] = metric
+            if not isinstance(doc.get("command_notes", {}), dict):
+                raise ValueError("command_notes 必须是对象")
+            doc.setdefault("command_notes", {})["metric"] = note
+        else:
+            doc["measurement_note"] = "未设置性能指标。只能检查功能，不能据此认定速度提升。"
+            reason = result.get("measurement_reason")
+            if isinstance(reason, str) and reason.strip():
+                doc["measurement_note"] += " " + redact(reason).strip()[:180]
+    if "metric" not in doc and "comparison" in doc:
+        doc["measurement_note"] = "只核对原版与改版的行为，未设置性能指标，不能据此认定提速。"
+    auto_timing = isinstance(doc.get("metric"), dict) and doc["metric"].get("sampling") == benchmark.SAMPLING
+    if comparison_targets and "comparison" not in doc and not auto_timing:
+        if comparison_limit:
+            why = comparison_reason or "方案没有提供原版对照输入"
+            notice = f"未做原版对照。{why.rstrip('。')}。批准前请确认独立测试覆盖改动前后的行为。"
+        else:
+            notice = "原版对照已在配置中关闭。"
+        doc["measurement_note"] = " ".join(filter(None, (doc.get("measurement_note"), notice)))
     if isinstance(doc["manual_acceptance"], str):
         doc["manual_acceptance"] = [doc["manual_acceptance"]] if doc["manual_acceptance"].strip() else []
     if warnings := _validate(doc, root):
@@ -526,21 +673,37 @@ def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_r
     saved = extract_resume_options(state, folder=folder)
     cfg = cfg if cfg is not None else config(saved["config"])
     candidate, card, change, refs = _source(folder, state, only, from_patrol)
+    _check_evidence(folder, check_path(Path(state["target"]).resolve()), candidate)
     dry_run = dry_run or saved["dry_run"]
     opts = RunOptions(command="plan", target=str(folder), on_event=on_event, dry_run=dry_run,
                       offline=offline or saved["offline"] or bool(state.get("simulated")))
     pipeline = Pipeline(opts, cfg)
     pipeline.state["current_stage"] = "plan"
     data = safe_data(dict(candidate=candidate, card=card, change=change, refs=refs))
+    timing_targets = comparison_targets = None
+    comparison_limit = cfg["improve"].get("comparison_cases", differential.DEFAULT_LIMIT)
+    if candidate.get("category") in ("performance", "reinvented_wheel"):
+        comparison_targets = benchmark.targets(candidate, pipeline.root, _path)
+        if candidate["category"] == "performance":
+            timing_targets = comparison_targets
+        key = "timing_targets" if timing_targets is not None else "comparison_targets"
+        data[key] = {name: {k: v for k, v in target.items() if k != "examples"}
+                     for name, target in comparison_targets.items()}
+        if comparison_targets:
+            data["comparison_cases"] = comparison_limit
     try:
         for attempt in range(2):
             result = pipeline.model("planner", data)
             if dry_run:
                 return dict(dry_run=True, run_dir=str(folder), message="已写入提示词，未生成可审批计划")
             try:
-                doc = _planner_doc(result, pipeline.root)
+                doc = _planner_doc(result, pipeline.root, timing_targets=timing_targets,
+                                   comparison_targets=comparison_targets, folder=folder,
+                                   comparison_limit=comparison_limit)
                 break
-            except MeasurementConflict as exc:
+            except (MeasurementConflict, CommandFormatError) as exc:
+                if isinstance(exc, CommandFormatError) and not cfg["json_repair_retry"]:
+                    raise
                 if attempt:
                     source = f"--from-patrol {from_patrol}" if from_patrol else f"--only {candidate['id']}"
                     raise ValueError(f'{exc} 已重写一次，仍未通过。请重试 optiscout plan "{folder}" {source}') from exc
@@ -559,6 +722,9 @@ def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_r
         latest = _state(folder)
         if _source(folder, latest, only, from_patrol) != (candidate, card, change, refs):
             raise ValueError("方案生成期间来源发生变化，请重新核实")
+        if Path(latest["target"]).resolve() != pipeline.root:
+            raise ValueError(DRIFT)
+        _check_evidence(folder, pipeline.root, candidate)
         directory = folder / "plans"
         directory.mkdir(exist_ok=True)
         seq = max((int(m[1]) for p in directory.iterdir() if (m := re.match(r"^(\d+)-", p.name))), default=0) + 1
@@ -611,18 +777,24 @@ def _decide(run_dir, plan_id, decision, reason=""):
             legacy = (doc.get("status") == "approved" and "warnings" not in doc
                       and _effective(folder, doc, md)[0] == "approved" and any(measurement_issues(doc)))
             warnings = _validate(doc, root, check_measurements=not legacy)
-            _, _, _, refs = _source(folder, state, None if doc["patrol_change_id"] else doc["candidate_id"],
-                                     doc["patrol_change_id"])
+            candidate, _, _, refs = _source(folder, state, None if doc["patrol_change_id"] else doc["candidate_id"],
+                                            doc["patrol_change_id"])
             if doc["refs"] != refs:
                 raise ValueError("参考已变化，请重新生成计划")
+            if spec := doc.get("comparison"):
+                target = f"{spec['module']}.{spec['function']}"
+                if (candidate.get("category") not in ("performance", "reinvented_wheel")
+                        or target not in benchmark.targets(candidate, root, _path)):
+                    raise ValueError("原版对照目标与性能证据不符，请重新定方案")
             if any(r["license_level"] == "danger" for r in refs) and not all(
                     "只借思路，禁止照抄" in value for value in (doc["license_conclusion"], " ".join(doc["prohibitions"]))):
                 raise ValueError("缺少 GPL/AGPL 禁止照抄红线")
-            if legacy:
-                return doc
-            doc.update(_baseline(root, doc))
             if not md.is_file():
                 raise ValueError("计划任务书已缺失，无法批准")
+            _check_baseline(root, doc, md)
+            _check_evidence(folder, root, candidate)
+            if legacy:
+                return doc
             _approval_warnings(doc, md, warnings)
             doc["content_digest"] = _digest(doc, md)
         else:
@@ -665,8 +837,13 @@ def _effective(folder, doc, md):
     if doc.get("patrol_change_id"):
         _source(folder, state, None, doc["patrol_change_id"])
     _validate(doc, root, check_measurements=False)
-    if any(value != (approval or doc).get(k) for k, value in _baseline(root, doc).items()):
+    if approval and any(approval.get(k) != doc.get(k) for k in ("baseline_head", "baseline_files_digest")):
         return "stale", DRIFT
+    try:
+        _check_baseline(root, doc, md)
+        _check_evidence(folder, root, doc)
+    except (OSError, ValueError) as exc:
+        return "stale", redact(exc)
     return status, None
 
 

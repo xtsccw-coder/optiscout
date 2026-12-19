@@ -12,7 +12,7 @@ VERSION = 1
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SENSITIVE_DIRS = {".gemini", ".codex", ".claude", ".ssh", ".aws", ".gnupg", ".kube", ".azure"}
 ROLE_FALLBACK = {"compare": "judge", "patrol_judge": "judge", "web": "scout"}
-ROLE_OVERRIDE_KEYS = {"model", "effort"}
+ROLE_OVERRIDE_KEYS = {"model", "effort", "max_output_tokens"}
 
 
 def check_path(path):
@@ -117,20 +117,27 @@ def _validate_role_overrides(table, label):
         unknown = set(opts) - ROLE_OVERRIDE_KEYS
         if unknown:
             raise ValueError(f"{label}.{role} 包含不支持的字段：{', '.join(sorted(unknown))}")
-        for key in ROLE_OVERRIDE_KEYS:
+        for key in ("model", "effort"):
             if key in opts and (not isinstance(opts[key], str) or not opts[key].strip()):
                 raise ValueError(f"{label}.{role}.{key} 必须为非空字符串")
+        if "max_output_tokens" in opts:
+            number(opts["max_output_tokens"], f"{label}.{role}.max_output_tokens", integer=True)
 
 
 def resolve_role(cfg, role):
     mapped = ROLE_FALLBACK.get(role, role)
     roles = cfg["roles"]
     name = roles[role] if role in roles else roles[mapped]
-    base = dict(cfg["backends"].get(name, {}))
+    return name, role_config(cfg["backends"].get(name, {}), role, cfg.get("role_options"))
+
+
+def role_config(backend, role, top_roles=None):
+    """缓存指纹、角色校验与实际调用共用相同的覆盖顺序。"""
+    mapped = ROLE_FALLBACK.get(role, role)
+    base = dict(backend)
     backend_roles = base.pop("roles", None)
     if not isinstance(backend_roles, dict):
         backend_roles = {}
-    top_roles = cfg.get("role_options")
     if not isinstance(top_roles, dict):
         top_roles = {}
     for source in (backend_roles, top_roles):
@@ -140,7 +147,7 @@ def resolve_role(cfg, role):
                 for field in ROLE_OVERRIDE_KEYS:
                     if field in override and override[field]:
                         base[field] = override[field]
-    return name, base
+    return base
 
 
 def validate_config(cfg):
@@ -149,6 +156,9 @@ def validate_config(cfg):
     for bname, bcfg in cfg["backends"].items():
         if isinstance(bcfg, dict):
             _validate_role_overrides(bcfg.get("roles"), f"backends.{bname}.roles")
+    magpie_cfg = cfg["backends"].get("magpie", {})
+    if isinstance(magpie_cfg, dict) and "max_output_tokens" in magpie_cfg:
+        number(magpie_cfg["max_output_tokens"], "backends.magpie.max_output_tokens", integer=True)
     for name in ("codex_exec", "codex_script"):
         if cfg["backends"][name].get("sandbox") not in (
                 "full", "danger-full-access", "write", "workspace-write", "read", "read-only"):
@@ -166,6 +176,10 @@ def validate_config(cfg):
         number(patrol["budget"].get(key), "patrol.budget." + key, integer=True, zero=True)
     if type(patrol.get("notify")) is not bool:
         raise ValueError("patrol.notify 必须为布尔值")
+    if isinstance(cfg.get("improve"), dict) and "comparison_cases" in cfg["improve"]:
+        count = number(cfg["improve"]["comparison_cases"], "improve.comparison_cases", integer=True, zero=True)
+        if count > 512:
+            raise ValueError("improve.comparison_cases 最大为 512")
     number(cfg["timeout"], "timeout")
     number(cfg["baseline"]["timeout"], "baseline.timeout")
     number(cfg["backends"]["antigravity"]["min_interval_sec"], "min_interval_sec", zero=True)

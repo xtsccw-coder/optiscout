@@ -168,8 +168,10 @@ def snapshot_target(root: Path, exclude: Path | None = None) -> dict:
     specs = ["."]
     if exclude and exclude.is_relative_to(root):
         specs.append(":(exclude,literal)" + exclude.relative_to(root).as_posix())
-    status = git(root, "status", "--porcelain", "--untracked-files=all",
-                 "--ignore-submodules=all", "--", *specs)
+    status = None
+    if git(root, "rev-parse", "--is-inside-work-tree") == "true":
+        status = git(root, "status", "--porcelain", "--untracked-files=all",
+                     "--ignore-submodules=all", "--", *specs)
     files = {}
 
     def fail(error):

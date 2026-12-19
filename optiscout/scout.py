@@ -107,6 +107,22 @@ def license_note(hit, target):
     return f"目标 {target}，参考 {license_id}，兼容性需人工确认"
 
 
+QUESTIONS = ("problem", "expected_gain", "cost")
+
+
+def has_detail(value):
+    """只拦整项占位词，保留“预计……，待验证”之类有具体内容的说明。"""
+    if not isinstance(value, str):
+        return False
+    clean = re.sub(r"[\s。.!！?？…，,：:、/\\_—-]+", "", value).casefold()
+    return clean not in {"", "待确认", "待验证", "待核实", "待定", "待补充", "待人工确认", "待评估",
+                         "未知", "不详", "暂无", "未提供", "未说明", "tbd", "todo", "na", "unknown", "null"}
+
+
+def has_assessment(row):
+    return all(has_detail(row.get(key)) for key in QUESTIONS)
+
+
 def card(candidate, answer, results, target_license, *, tracked_results=()):
     found = {r["url"]: r for r in results if valid_url(r.get("url"))}
     for hit in tracked_results:
@@ -163,7 +179,9 @@ def card(candidate, answer, results, target_license, *, tracked_results=()):
     fallback = impact.get("reason") if isinstance(impact, dict) else None
     problem = statement("problem") or fallback or "待确认"
     gain, cost = statement("expected_gain"), statement("cost")
-    if not gain or not cost:
+    if not has_detail(problem):
+        issues.append("缺少具体问题说明")
+    if not has_detail(gain) or not has_detail(cost):
         issues.append("缺少收益或代价说明")
     return safe_data(dict(id=candidate["id"], verdict=verdict, refs=refs, reason=statement("reason") or "待确认",
                           stable_key=candidate.get("stable_key") or stable_key(candidate), problem=problem,
@@ -576,7 +594,7 @@ def dedupe_feature_gaps(candidates, gaps, cards):
 
 
 def scout(profile, candidates, search, model, source, cfg, *, limit, only,
-          max_feature_gaps=5, judge_batch_size=8, progress=None, judge_enabled=True):
+          max_feature_gaps=5, judge_batch_size=8, progress=None, judge_enabled=True, previous_project=None):
     cards, seen = [], {c["id"] for c in candidates}
     context = {key: profile[key] for key in ("languages", "plugins", "license")}
     languages = set(profile["languages"])
@@ -587,18 +605,25 @@ def scout(profile, candidates, search, model, source, cfg, *, limit, only,
     proj_hints = project_hints(profile, cfg, non_secret)
     candidate_briefs = [dict(id=c["id"], title=c.get("title"), category=c.get("category"),
                              hints=strings(c.get("search_hints"))) for c in non_secret]
-    project = model("scout", dict(project=context, hints=proj_hints,
-                                  candidates=candidate_briefs, scope="project"))
-    queries = strings(project.get("queries")) or proj_hints
-    peers = collect(search, "project", queries, strings(project.get("packages")), providers,
-                    fallback_queries=proj_hints, scope="project")
-    if peers:
+    project = {}
+    if previous_project is not None:
+        peers = previous_project["competitors"]
+        comparison = {"comparisons": previous_project["comparisons"]}
+    elif providers:
+        project = model("scout", dict(project=context, hints=proj_hints,
+                                      candidates=candidate_briefs, scope="project"))
+        queries = strings(project.get("queries")) or proj_hints
+        peers = collect(search, "project", queries, strings(project.get("packages")), providers,
+                        fallback_queries=proj_hints, scope="project")
+    else:
+        peers = []
+    if peers and previous_project is None:
         existing_briefs = [dict(id=c["id"], category=c.get("category"), title=c.get("title"),
                                 locations=c.get("locations")) for c in non_secret]
         comparison = model("compare", dict(project=context, entries=profile["entries"],
                                            snippets=source, competitors=peers,
                                            existing_candidates=existing_briefs))
-    else:
+    elif previous_project is None:
         comparison = {"comparisons": [], "feature_gaps": []}
     gaps, comparisons = [], []
     peer_urls = {p["url"] for p in peers}
@@ -639,14 +664,13 @@ def scout(profile, candidates, search, model, source, cfg, *, limit, only,
         cid = item["id"]
         if cid in by_id:
             continue
-        # 若首次 scout 已支持合并返回 items，且新增 gap 自带检索词/包名，则无需额外多调一次 scout
-        if pre_items and item.get("category") == "feature_gap" and (
-                strings(item.get("search_hints")) or strings(item.get("packages"))):
+        # 批量结果缺少个别编号时，已有查词线索就直接走同一净化入口。
+        if pre_items and (strings(item.get("search_hints")) or strings(item.get("packages"))):
             by_id[cid] = dict(queries=strings(item.get("search_hints")),
                               packages=strings(item.get("packages")))
             continue
         need_batch.append(item)
-    if need_batch:
+    if need_batch and providers:
         batch = [dict(id=c["id"], title=c.get("title"), category=c.get("category"),
                       hints=strings(c.get("search_hints"))) for c in need_batch]
         generated = model("scout", dict(scope="candidates_batch", project=context, candidates=batch))

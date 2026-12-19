@@ -427,17 +427,19 @@ class DeliveryTests(ImproveCase):
     def test_all_argument_forms(self):
         for mode in ("positional", "flag", "unique"):
             with self.subTest(mode=mode):
-                self.create(approve=False)
+                # 三轮复用同一候选，采纳时只改非证据文件。
+                self.create(approve=False, files=["other.txt"], allowed_scope=["other.txt"])
                 args = {"positional": [self.folder, self.pid], "flag": [self.pid, "--run-dir", self.folder],
                         "unique": [self.pid, "--config", self.config_file]}[mode]
                 self.cli("reject", *args, "先等等")
                 self.assertEqual(read(self.folder / "plan_approvals.json")["approvals"][self.pid]["reason"], "先等等")
                 self.cli("approve", *args)
-                self.edits = [{"main.py": mode}]
+                self.edits = [{"other.txt": mode}]
                 with patch.object(Backend, "call", self.fake):
                     s = self.cli("improve", *args)["data"]
                 self.assertEqual(s["status"], "done")
                 self.assertIn("不影响已合并的代码", self.cli("adopt", *args)["data"]["summary"])
+                self.assertEqual((self.target / "other.txt").read_text(encoding="utf8"), mode)
                 self.cli("discard", *args)
                 self.assertFalse(self.wt.exists())
 

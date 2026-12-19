@@ -1,6 +1,8 @@
 """只读公开检索。每个实际请求单独限速，缓存按来源、查询和检索参数隔离。"""
 import base64
+import gzip
 import hashlib
+import io
 import json
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -11,6 +13,7 @@ import shutil
 import time
 import urllib.error
 import urllib.request
+import zlib
 from urllib.parse import quote, urlencode
 
 from .backends import NoRedirect
@@ -34,12 +37,14 @@ def _verified(row):
 
 
 def response_headers(response):
-    keys = {"etag", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"}
-    return {k.lower(): v for k, v in (response.headers or {}).items() if k.lower() in keys}
+    return {k.lower(): v for k, v in (response.headers or {}).items() if k.lower() in HEADER_KEYS}
 
 
 def fetch_json(url, timeout, etag=None) -> tuple[dict | None, dict, int]:
     headers = {"User-Agent": "optiscout/0.1", "Accept": "application/json"}
+    pypi = url.startswith("https://pypi.org/pypi/")
+    if pypi:
+        headers["Accept-Encoding"] = "gzip"
     if etag:
         headers["If-None-Match"] = etag
     req = urllib.request.Request(url, headers=headers)
@@ -51,6 +56,15 @@ def fetch_json(url, timeout, etag=None) -> tuple[dict | None, dict, int]:
             raw = response.read(5_000_001)
             if len(raw) > 5_000_000:
                 raise ValueError("公开接口响应过大")
+            # PyPI 的完整发布历史可能超过 5 MB。传输与解压分别设上限。
+            if pypi and response.headers.get("Content-Encoding", "").lower() == "gzip":
+                try:
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                        raw = stream.read(12_000_001)
+                except (OSError, EOFError, zlib.error) as exc:
+                    raise ValueError("PyPI 压缩响应不完整或格式有误") from exc
+                if len(raw) > 12_000_000:
+                    raise ValueError("PyPI 解压后响应过大")
             return json.loads(raw), headers, response.status
     except urllib.error.HTTPError as exc:
         if exc.code == 304:
@@ -187,7 +201,8 @@ def _cache_write(path, provider, query, results, headers, clock, previous=None, 
 
 class Search:
     def __init__(self, cfg, folder, sanitizer, model, offline=False, dry=False, fake_web=False, on_query=None,
-                 *, record_root=None, project_key=None, clock=time.time, sleeper=time.sleep, refresh=False):
+                 *, record_root=None, project_key=None, clock=time.time, sleeper=time.sleep, refresh=False,
+                 web_identity=None):
         self.clock, self.sleeper, self.refresh = clock, sleeper, refresh
         self.rate = RateLimiter(record_root, clock=clock, sleeper=sleeper) if record_root else None
         self.cache_dir = folder / "search_cache"
@@ -198,6 +213,7 @@ class Search:
         self.cfg, self.folder, self.sanitizer = cfg, folder, sanitizer
         self.model, self.offline, self.dry = model, offline, dry
         self.fake_web = fake_web
+        self.web_identity = web_identity
         self.on_query = on_query
         self.last_headers = {}
         self.last, self.blocked, self.queries = {}, set(), []
@@ -257,9 +273,11 @@ class Search:
             entry["status"] = "已拦截"
             return []
         simulated = self.fake_web if provider == "web" else "fixtures" in self.cfg
-        key = digest([provider, query, self.limit, self.cfg.get("code"), self.cfg.get("fixtures"), simulated])
+        identity = [self.web_identity] if provider == "web" else []
+        key = digest([provider, query, self.limit, self.cfg.get("code"), self.cfg.get("fixtures"), simulated, *identity])
         cache = self.folder / "search_cache" / f"{key}.json"
-        shared = self.cache_dir / (digest(["query", provider, query, self.limit, self.cfg.get("code"), simulated]) + ".json")
+        shared_key = digest(["query", provider, query, self.limit, self.cfg.get("code"), simulated, *identity])
+        shared = self.cache_dir / f"{shared_key}.json"
         prior = read(shared) if shared.is_file() else {}
         if self.dry:
             entry["status"] = "预演"

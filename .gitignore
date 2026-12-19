@@ -13,6 +13,7 @@ runs/
 **/state.json
 **/queries.json
 **/profile.json
+!/tests/fixtures/live1/profile.json
 **/candidates.json
 **/references.json
 **/report.md

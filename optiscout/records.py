@@ -8,6 +8,10 @@ from .common import ID_RE, check_path, read
 from .winutil import expand
 
 
+def record_root(cfg: dict) -> Path:
+    return check_path(Path(expand(cfg["record_root"])).resolve())
+
+
 def optional(path):
     try:
         return read(path)
@@ -20,6 +24,10 @@ def report_is_ready(state) -> bool:
         return False
     stages = state.get("stages")
     return isinstance(stages, dict) and isinstance(stages.get("report"), dict) and stages["report"].get("status") == "done"
+
+
+def looks_like_path(value: str) -> bool:
+    return any(sep in value for sep in ("\\", "/", ":")) or value.startswith(".")
 
 
 def _quote_arg(value: str) -> str:
@@ -72,6 +80,28 @@ def extract_resume_options(state=None, fallback=None, *, folder: Path | None = N
     }
 
 
+def patrol_state_name(state):
+    """旧记录保留在原位。新基线、驳回和去重记录按模拟与离线模式分开。"""
+    opts = state.get("run_options")
+    if not isinstance(opts, dict) or type(state.get("simulated")) is not bool or type(opts.get("offline")) is not bool:
+        return "patrol_state.json"
+    mode = "simulated" if state["simulated"] else "live"
+    network = "offline" if opts["offline"] else "online"
+    return f"patrol_state.{mode}.{network}.json"
+
+
+def run_mode_args(opts):
+    """新巡逻和续跑都保留模式与配置，候选范围仅在续跑继承。"""
+    parts = []
+    if opts["offline"]:
+        parts.append("--offline")
+    if opts["dry_run"]:
+        parts.append("--dry-run")
+    if opts["config"]:
+        parts += ["--config", _quote_arg(opts["config"])]
+    return parts
+
+
 def build_resume_cmd(
     state=None,
     *,
@@ -95,12 +125,7 @@ def build_resume_cmd(
         parts = [cli_prog, command, _quote_arg(target), "--run-dir", _quote_arg(str(folder))]
     else:
         parts = [cli_prog, "run", _quote_arg(str(folder))]
-    if opts["offline"]:
-        parts.append("--offline")
-    if opts["dry_run"]:
-        parts.append("--dry-run")
-    if opts["config"]:
-        parts += ["--config", _quote_arg(opts["config"])]
+    parts.extend(run_mode_args(opts))
     if opts["only"]:
         parts += ["--only", _quote_arg(opts["only"])]
     if opts["max_candidates"] is not None:
@@ -174,7 +199,23 @@ def improvement_commands(folder, doc):
                 evidence_path=str(Path(folder) / "improve" / pid / "evidence.md"))
 
 
-def improvements(folder):
+def _action_blocked(plan, doc):
+    """已完成的验收和暂停的改进都必须仍对应当时批准的任务书。"""
+    if doc.get("status") not in ("done", "partial"):
+        return ""
+    if not plan:
+        return "找不到对应任务书，请核对记录。"
+    if plan.get("effective_status") == "rejected":
+        return "该方案已驳回，请重新定方案。"
+    if plan.get("effective_status") != "approved":
+        return plan.get("stale_reason") or "该方案没有有效批准，请核对任务书。"
+    if not doc.get("content_digest") or doc["content_digest"] != plan.get("content_digest"):
+        return "改进记录与当前任务书不一致，请重新定方案。"
+    return ""
+
+
+def improvements(folder, *, plans=None):
+    by_id = {plan["id"]: plan for plan in plans} if plans is not None else None
     rows = []
     for p in improvement_paths(Path(folder)):
         doc = optional(p)
@@ -184,6 +225,9 @@ def improvements(folder):
             if cleaned:
                 doc["worktree"] = ""
             doc.update(improvement_commands(folder, doc))
+            doc.pop("action_blocked", None)
+            if by_id is not None and (reason := _action_blocked(by_id.get(doc["plan_id"]), doc)):
+                doc.update(action_blocked=reason, resume_cmd="", adopt_cmd="")
             rows.append(doc)
     return rows
 
@@ -192,8 +236,14 @@ def load_run_state(run_dir: str | Path) -> dict:
     folder = check_path(Path(run_dir).resolve())
     parts = {k: optional(folder / f"{k}.json") for k in ("state", "profile", "candidates", "references", "report")}
     from .plan import list_plans
-    return dict(**parts, patrol=optional(folder / "patrol.json"), plans=list_plans(folder),
-                improvements=improvements(folder),
+    from .report import attach_improvements
+    plans = list_plans(folder)
+    changes = improvements(folder, plans=plans)
+    report = parts["report"]
+    if report and isinstance(report.get("markdown"), str) and (changes or report.get("improvements")):
+        attach_improvements(report, folder, rows=changes)
+    return dict(**parts, patrol=optional(folder / "patrol.json"), plans=plans,
+                improvements=changes,
                 run_dir=str(folder), events=list(deque(event_rows(folder), maxlen=100)))
 
 

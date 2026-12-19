@@ -434,7 +434,7 @@ class WebUiTests(LocalCase):
 
         # 巡逻与方案槽位（含缺 status 的外链和 javascript: 外链，校验 M7）
         pk = res["report"]["profile"]["project_key"]
-        save(self.records / "_projects" / pk / "patrol_state.json",
+        save(self.records / "_projects" / pk / "patrol_state.simulated.offline.json",
              baseline_run=self.run_dir.name, last_tracked="2026-12-17T03:00:00", last_wide_search="2026-12-10T03:00:00")
         save(self.run_dir / "patrol.json",
              baseline_run=self.run_dir.name, is_initial_baseline=False, incomplete=False,
@@ -793,8 +793,8 @@ class WebUiTests(LocalCase):
         self.assertNotIn("unchanged", v_p4)
         self.assertEqual(v_p4["plans"][0]["status"], "stale")
         self.assertIn("基线已漂移", v_p4["plans"][0]["stale_reason"])
-        self.assertTrue(v_p4["plans"][0]["can_approve"])
-        self.assertIn(f"optiscout approve {pid}", v_p4["plans"][0]["approve_cmd"])
+        self.assertFalse(v_p4["plans"][0]["can_approve"])
+        self.assertEqual(v_p4["plans"][0]["approve_cmd"], "")
 
         # M7: 在删除 .md 之前复制 .md 完整的独立样本测试 tamper_warning（绝不借缺 .md 过关！）
         tamper_dir = self.records / "2026-12-17_041600_tampered_b2"

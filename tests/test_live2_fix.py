@@ -213,7 +213,9 @@ class Live2FixTests(ImproveCase):
     # ---------- U4: 重复 adopt / 已知状态提示不附通用建议 ----------
 
     def test_u4_known_state_errors_omit_generic_hint(self):
-        self.create(verify_commands=[])
+        # 保留候选引用的 main.py，供后续在同一份报告上另建计划。
+        self.create(files=["other.txt"], allowed_scope=["other.txt"], verify_commands=[])
+        self.edits = [{"other.txt": "updated\n"}]
         self.execute()
         adopt(self.folder, self.pid)
 

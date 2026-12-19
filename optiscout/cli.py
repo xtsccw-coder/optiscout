@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from .autoconfig import ensure_local_config, find_gh
-from .backends import Backend
+from .backends import AccountIssue, Backend
+from . import differential
 from .common import ID_RE, ROOT, check_path, config
 from .improve import adopt, discard, improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
@@ -15,7 +16,7 @@ from .plan import (_folder, _load, _state, _validate, approve_plan, measurement_
                    plan_command_items, reject_plan)
 from .patrol import dismiss_change, run_patrol
 from .privacy import redact
-from .records import build_resume_cmd, extract_resume_options, find_plan_runs, list_runs, optional
+from .records import build_resume_cmd, extract_resume_options, find_plan_runs, list_runs, looks_like_path, optional
 from .report import SEVERITY, VERDICT
 from .winutil import expand
 
@@ -38,6 +39,7 @@ KNOWN_STATE_HINTS = (
     "分离 HEAD",
     "工作区不干净",
     "重新定方案",
+    "重新侦察",
     "，请核对后运行 ",
 )
 
@@ -150,10 +152,6 @@ def _format_help_for(command: str | None) -> str:
     return p.format_help()
 
 
-def _looks_like_path(token: str) -> bool:
-    return any(sep in token for sep in ("\\", "/", ":")) or token.startswith(".")
-
-
 def _has_flag(argv: list[str], flag: str) -> bool:
     return any(tok == flag or tok.startswith(flag + "=") for tok in argv)
 
@@ -205,7 +203,7 @@ def normalize_argv(argv: list[str]) -> list[str] | None:
                 route = "patrol" if state.get("kind") == "patrol" else "run"
                 return argv[:i] + [route, state["target"], "--run-dir", str(candidate.resolve())] + argv[i + 1:] + extra
             return argv[:i] + ["run", tok] + argv[i + 1:]
-        if _looks_like_path(tok):
+        if looks_like_path(tok):
             raise ValueError(f"目标目录不存在：{tok}")
         raise ValueError(f"未知命令或不存在的目录：{tok}。若要侦察目录请确认路径存在，或用 --help 查看可用命令。")
     return argv
@@ -359,6 +357,9 @@ def error_info(
     elif isinstance(exc, KeyboardInterrupt):
         message = "已手动中断，已完成阶段和模型答卷均已自动保存"
         hint = "可直接运行续跑命令从断点继续。"
+    elif isinstance(exc, AccountIssue):
+        message = redact(exc)
+        hint = "处理好账号或额度问题后，运行下方续跑命令。" if resume_cmd else "处理好账号或额度问题后再试。"
     elif isinstance(exc, BudgetExceeded):
         message = redact(exc) or "已达到本次预算上限，未查完，已保留当前进度"
         hint = "稍后可使用续跑命令继续完成剩余检查。"
@@ -366,6 +367,9 @@ def error_info(
         message = redact(exc) or "执行失败"
         if "已保留现场" in message:
             hint = "目标项目在只读侦察期间发生改动，本次结果已作废且未自动回滚；请人工核对改动后另建运行目录。"
+            resume_cmd = None
+        elif "另建运行目录重新扫描" in message:
+            hint = "新一轮请去掉 --run-dir 或指定新的运行目录。"
             resume_cmd = None
         elif "签名" in message:
             hint = "请确认 agy.exe 为官方正版安装包，再运行 optiscout doctor 复查。"
@@ -468,7 +472,7 @@ def resolve_plan_args(args):
         first_is_plan = bool(PLAN_ID_RE.fullmatch(first))
         if folder is not None and first_is_plan:
             reason, second = second, None
-        elif not (_looks_like_path(first) or Path(first).is_dir()
+        elif not (looks_like_path(first) or Path(first).is_dir()
                   or (not first_is_plan and PLAN_ID_RE.fullmatch(second))):
             reason, second = second, None
     if second is not None:
@@ -490,6 +494,12 @@ def resolve_plan_args(args):
 
 
 def _print_plan_commands(doc):
+    if spec := doc.get("comparison"):
+        differential.validate(spec)
+        print(differential.note(spec))
+        print("批准后会额外调用被测函数，请确认生成的输入不会产生副作用。")
+    if doc.get("measurement_note"):
+        print(redact(doc["measurement_note"]))
     for _, warning in measurement_issues(doc):
         print(redact(warning))
     for kind, cmd, note in plan_command_items(doc):
@@ -657,6 +667,8 @@ def main(argv=None):
                     raise KeyboardInterrupt()
                 if error["type"] == "BudgetExceeded":
                     raise BudgetExceeded(error["message"])
+                if error["type"] == "AccountIssue":
+                    raise AccountIssue(error["message"])
                 raise RuntimeError(error["message"])
             if not machine:
                 print(data["summary"], data["report_path"])
@@ -713,7 +725,8 @@ def main(argv=None):
                 exit_code = 1
                 output.update(ok=False, status=data["status"], error=dict(
                     type=data["error_type"], message=data["summary"], resume_cmd=data["resume_cmd"],
-                    hint="请核对 evidence.md 和独立工作树"))
+                    hint=("处理好账号或额度问题后，运行续跑命令。" if data.get("budget_reason") == "backend"
+                          and data["resume_cmd"] else "请核对 evidence.md 和独立工作树")))
             if not machine:
                 if command == "improve":
                     print_improvement(data)
@@ -731,6 +744,9 @@ def main(argv=None):
                 print("运行目录", redact(pipeline.folder), flush=True)
             pipeline.execute()
             output["data"] = pipeline.result()
+            if not machine and command not in ("probe", "report"):
+                usage = pipeline.state["model_usage"]
+                print(f"本次调用模型 {usage['calls']} 次，输入约 {usage['input_chars']} 字符。")
             if command == "probe":
                 if not machine:
                     hits = pipeline.probe_data["results"]

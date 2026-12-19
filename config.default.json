@@ -16,6 +16,7 @@
     "pivot_after": 3,
     "stop_after": 3,
     "command_timeout": 120,
+    "comparison_cases": 256,
     "max_seconds": 3600,
     "budget": {"max_calls": 16, "max_input_chars": 480000}
   },
@@ -78,7 +79,8 @@
       "mutex_name": "Local\\gosanke-antigravity"
     },
     "magpie": {
-      "model": "pick:deepseek"
+      "model": "pick:deepseek",
+      "max_output_tokens": 32000
     },
     "fake": {}
   },

@@ -80,6 +80,28 @@ class ImproveCase(BatchCase):
 
 
 class ImproveTests(ImproveCase):
+    def test_account_pause_and_resume(self):
+        self.create()
+        self.edits.insert(0, {})
+        self.script["executor"] = [{"_error": "Eligibility check failed"}, {"summary": "完成"}]
+        self.script["reviewer"] = [{"_error": "usage_limit_exceeded"}, {"verdict": "pass", "issues": []}]
+        for phase, hint in (("execute", "浏览器"), ("review", "Codex")):
+            result = self.execute()
+            self.assertEqual((result["status"], result["phase"]), ("partial", phase))
+            self.assertIn(hint, result["summary"])
+            self.assertIn("optiscout improve", result["resume_cmd"])
+            self.assertNotIn("--max-calls", result["resume_cmd"])
+        self.assertEqual(self.execute()["status"], "done")
+        self.assertEqual(self.calls, ["executor", "executor", "reviewer", "reviewer"])
+
+    def test_account_failure_after_write_is_not_resumable(self):
+        self.create()
+        self.script["executor"] = {"_error": "Eligibility check failed"}
+        result = self.execute()
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["resume_cmd"])
+        self.assertIn("人工核对", result["summary"])
+
     def test_dirty_happy_cli_adopt_discard(self):
         self.create(verify_commands=['python -c "print(123)"'])
         self.put("project/other.txt", "dirty\n")

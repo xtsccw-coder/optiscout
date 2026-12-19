@@ -34,6 +34,10 @@ def git(root, *args, stdin=None):
     r = run_process(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
                      "-c", "core.untrackedCache=false", *args], cwd=root,
                     input_text=stdin, timeout=20)
+    if args[0] in ("check-ignore", "status"):
+        if r.timed_out or (r.returncode and not (args[0] == "check-ignore" and r.returncode == 1)):
+            reason = "超时" if r.timed_out else f"失败（退出码 {r.returncode}）"
+            raise ValueError(f"Git {args[0]} {reason}，无法确认忽略规则或工作区状态，请检查仓库后重试")
     return r.stdout.strip("\r\n") if r.returncode == 0 else ""
 
 
@@ -356,22 +360,80 @@ def baseline(root, commands):
     return results
 
 
-def excerpts(source, budget):
+def _spread(paths, limit):
+    """有序等距抽样，避免长目录占光名额，兼顾排序末尾的模块。"""
+    if len(paths) <= limit:
+        return paths
+    if limit <= 1:
+        return paths[:limit]
+    return [paths[i * (len(paths) - 1) // (limit - 1)] for i in range(limit)]
+
+
+def excerpts(source, budget, *, entries=(), index=None):
+    """按路径和正文字符共同计费。保持连续原文及原始行号，文件索引只供定位。"""
+    paths = sorted(k for k, body in source.items() if body and not detect_secret(k))
+    code = [k for k in paths if Path(k).suffix[1:].lower() in LANG
+            and Path(k).suffix.lower() not in (".md", ".json", ".toml", ".yaml", ".yml")]
+    entry_set = set(entries)
+    main, first, others = [], [], []
+    dirs = set()
+    for path in code:
+        parent, _, name = path.rpartition("/")
+        common_entry = name in ("main.py", "app.py", "__main__.py", "main.go", "main.rs", "index.ts", "index.js")
+        if path in entry_set or (common_entry and not any(
+                part.lower() in {"tests", "test", "fixtures", "examples", "samples"} for part in parent.split("/"))):
+            main.append(path)
+        elif parent not in dirs:
+            first.append(path)
+        else:
+            others.append(path)
+        dirs.add(parent)
+    # 大项目为未摘录的文件名预留最多 1/4，其余尽量给每段留出约 160 字。
+    typical = 160 + sum(map(len, code)) // max(1, len(code))
+    reserve = min(budget // 4, sum(map(len, code))) if index is not None and len(code) * typical > budget else 0
+    # 防止入口只剩导入语句。额外份额最多占正文预算的十分之一，短入口会归还余量。
+    extra = min(1040, (budget - reserve) // (10 * len(main))) if main else 0
+    if len(code) * typical <= budget - reserve:
+        extra = min(extra, (budget - reserve - len(code) * typical) // max(1, len(main)))
+    slots = max(1, (budget - reserve - extra * len(main)) // typical)
+    selected = []
+    for group in (main, first, others):
+        selected.extend(_spread(group, slots - len(selected)))
+    if reserve:
+        covered = set(selected)
+        missing = [k for k in code if k not in covered]
+        count = len(missing) * reserve // max(1, sum(map(len, missing)))
+        for path in _spread(missing, count):
+            if len(path) <= reserve:
+                index.append(path)
+                reserve -= len(path)
+                budget -= len(path)
+    # 短文件让出的预算依次用于剩余源码、配置和文档。
+    chosen = set(selected)
+    rest = [k for k in code if k not in chosen]
+    code_set = set(code)
+    rest.extend(k for k in paths if k not in code_set)
     out = {}
-    def priority(path):
-        return (Path(path).suffix[1:].lower() not in LANG or Path(path).suffix in
-                (".md", ".json", ".toml", ".yaml"), path)
-    paths = sorted(source, key=priority)
-    code_count = sum(not priority(path)[0] for path in paths)
-    for i, rel in enumerate(paths):
+    prepaid = set(index or ())
+    for i, rel in enumerate(selected + rest):
         if budget <= 0:
             break
-        # 给后面的源码留出空间，避免几个大文件占满上下文。
-        remaining = max(1, code_count - i)
-        allowance = min(16000, budget, max(1200, budget // remaining))
-        text = redact(source[rel][:allowance])
-        out[rel] = text
-        budget -= len(text) + len(rel)
+        left = max(1, len(selected) - i)
+        path_cost = 0 if rel in prepaid else len(rel)
+        bonus_left = max(0, min(len(main), len(selected)) - i)
+        share = (budget - bonus_left * extra) // left + (extra if bonus_left else 0)
+        allowance = min(16000, budget - path_cost, max(1, share - path_cost))
+        if allowance <= 0:
+            continue
+        # 必须先脱敏再截断，避免在凭据中间截断导致模式识别失败。
+        body = source[rel]
+        end = body.find("\n", allowance)
+        text = redact(body if end < 0 else body[:end])[:allowance]
+        if text:
+            out[rel] = text
+            budget -= path_cost + len(text)
+    if index:
+        index[:] = [k for k in index if k not in out]
     return out
 
 
