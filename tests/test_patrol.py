@@ -147,6 +147,15 @@ class PatrolTests(BatchCase):
         self.assertFalse(second["pushed"] or second["changes"])
         self.assertEqual(second["budget"]["calls_used"], 0)
 
+    def test_dismiss_by_target_does_not_read_source(self):
+        self.patrol()
+        self.package["version"] = "1.5"
+        row = self.patrol()["pushed"][0]
+        with patch("optiscout.patrol.profile", side_effect=AssertionError("不应重新扫描")):
+            result = dismiss_change(row["id"], cfg=self.cfg, target=self.target)
+        self.assertIn(row["fingerprint"], read(self.path)["dismissed"])
+        self.assertTrue(result["run_dir"])
+
     def test_patrol_dismiss_and_retrigger_on_new_evidence(self):
         self.patrol()
         self.package["version"] = "1.5"

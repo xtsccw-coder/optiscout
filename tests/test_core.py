@@ -34,6 +34,53 @@ class LocalCase(unittest.TestCase):
 
 
 class ScanTests(LocalCase):
+    def test_small_snapshots_skip_compression(self):
+        self.put("app.py", "pass\n" * 2500)
+        with patch("optiscout.scan.shutil.which", return_value=None), \
+                patch("optiscout.scan.zlib.compress", side_effect=AssertionError("小项目不压缩")):
+            _, source = profile(self.work, self.cfg, compact=True)
+        self.assertEqual(len(source["app.py"].splitlines()), 2500)
+
+    @patch("optiscout.scan.COMPACT_AFTER", 0)
+    def test_compact_snapshot_matches_original_after_disk_changes(self):
+        item = self.cfg["backends"]["fake"]["script"]["analyst"]["candidates"][0]
+        main = self.put("main.py", "\n"*9 + item["evidence"] + "\n" + "# 中文行 🐍\n"*1200)
+        self.put("empty.py", "")
+        self.put("LICENSE", "MIT\n" + "notice\n"*2000)
+        self.put("sub/x.py", "password='sensitive-value'\n" + "print(1)\n"*600)
+        with patch("optiscout.scan.shutil.which", return_value=None):
+            p, raw = profile(self.work, self.cfg)
+            q, compact = profile(self.work, self.cfg, compact=True)
+        main.write_text("different", "utf8")
+        self.assertEqual(p, q)
+        self.assertEqual(dict(compact), raw)
+        self.assertEqual(q["license"], "MIT")
+        self.assertEqual(verify(item, compact), verify(item, raw))
+        for budget in (0, 6, 512, 60000):
+            ix, iy = [], []
+            self.assertEqual(excerpts(compact, budget, index=ix), excerpts(raw, budget, index=iy))
+            self.assertEqual(ix, iy)
+        self.assertNotIn("sensitive-value", str(excerpts(compact, 60000)))
+
+    @patch("optiscout.scan.COMPACT_AFTER", 0)
+    def test_compact_path_operations_do_not_expand_all_sources(self):
+        import zlib
+        for i in range(20):
+            self.put(f"src/file{i}.py", "pass\n"*2000)
+        with patch("optiscout.scan.shutil.which", return_value=None), \
+                patch("optiscout.scan.zlib.decompress", wraps=zlib.decompress) as unpack:
+            _, source = profile(self.work, self.cfg, compact=True)
+            self.assertIn("src/file2.py", source)
+            changed = source.subset(["src/file2.py"])
+            self.assertEqual(list(changed), ["src/file2.py"])
+            self.assertEqual(len(source), 20)
+            unpack.assert_not_called()
+            self.assertEqual(len(excerpts(source, 128)), 1)
+            self.assertEqual(unpack.call_count, 1)
+            expected = (self.work / "src/file2.py").read_bytes().decode("utf8")
+            self.assertEqual(changed["src/file2.py"], expected)
+            self.assertEqual(unpack.call_count, 2)
+
     def test_lock_files_are_local_version_snapshots(self):
         npm = '{"packages":{"":{"name":"demo"},"node_modules/a":{"version":"1.2.3"},"node_modules/@scope/b":{"version":"2.0.0"}}}'
         self.assertEqual(lock_packages("package-lock.json", npm), ["@scope/b 2.0.0", "a 1.2.3"])

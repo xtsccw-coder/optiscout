@@ -8,7 +8,7 @@
 
 ## 安装和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.3 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.3/optiscout-0.1.3.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.4 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.4/optiscout-0.1.4.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -33,7 +33,7 @@ python -B -m optiscout web --config tests/fixtures/fake.json --run runs/sample -
 
 ## 常用命令
 
-报告和面板会区分“含正文摘录”和“仅列路径”。前者可能只摘了文件开头，后者只告诉分析员还有哪些文件可查。大项目优先给入口和不同目录分配正文。想看实际交给分析员的内容，可以打开运行目录里的 `scan_input.json`。
+报告和面板会区分“含正文摘录”和“仅列路径”。前者可能只摘了文件开头，后者只告诉分析员还有哪些文件可查。大项目优先给入口和不同目录分配正文。为节省内存，大项目扫描会自动压缩较长的源码快照，可能增加少量处理时间。想看实际交给分析员的内容，可以打开运行目录里的 `scan_input.json`。
 
 只想再评一次 C02 时，在原运行目录执行下面的 `scout ... --only C02`。项目资料和相关设置没有变化、原查询和对比完整时，会沿用已有竞品资料，保留其他建议。要刷新整个项目，请重新运行完整侦察并使用新目录。终端和面板显示本次侦察命令调用模型的次数和输入字符数，包含提示词。单独执行 `report` 只做本地汇总，计数会显示为零。实际收费请以模型服务的账单为准。
 

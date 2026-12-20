@@ -8,7 +8,9 @@ import os
 import re
 import shutil
 import tomllib
+import zlib
 from collections import deque
+from collections.abc import Mapping
 from pathlib import Path
 
 from .common import ID_RE, SENSITIVE_DIRS, check_path, digest
@@ -143,7 +145,6 @@ def _git_paths(root, exclude):
 
         # 按原先排序后的深度优先顺序输出。遇到尚未检查的目录时再扫描下一层。
         # 取舍：为保持这个顺序，已检查但还轮不到输出的路径会暂存在 ready 里，最坏接近全部未忽略路径数。
-        # 唯一调用方 profile() 本来就把每个文件全文留在内存里，相比之下暂存的路径字符串可以忽略；
         # 换来的是 entries、file_hashes 和依赖列表的顺序与逐目录检查时完全一致。
         while order and order[-1] in ready:
             parent = order.pop()
@@ -346,7 +347,41 @@ def parse_manifest(rel, text, p):
         p["plugins"].add("Claude Code")
 
 
-def profile(root, cfg, exclude=None):
+# 小项目和短文件直接保留原文，避免压缩开销。计数按字符，不是内存硬上限。
+COMPACT_AFTER = 2 * 1024 * 1024
+
+
+class SourceSnapshot(Mapping):
+    """保留扫描当时的原文，按需解压。列路径和判断文件存在都不展开正文。"""
+    def __init__(self, data):
+        self._data = data
+
+    def __len__(self):
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __contains__(self, path):
+        return path in self._data
+
+    def __getitem__(self, path):
+        body = self._data[path]
+        return zlib.decompress(body).decode("utf8") if isinstance(body, bytes) else body
+
+    def nonempty_paths(self):
+        return (k for k, body in self._data.items() if body)
+
+    def subset(self, paths):
+        return SourceSnapshot({k: self._data[k] for k in paths})
+
+
+def _compact_text(text):
+    packed = zlib.compress(text.encode("utf8"), level=1, wbits=14)
+    return packed if len(packed) < len(text) else text
+
+
+def profile(root, cfg, exclude=None, *, compact=False):
     root = Path(root).resolve()
     check_path(root)
     if not root.is_dir():
@@ -360,6 +395,7 @@ def profile(root, cfg, exclude=None):
              git=dict(head=head or None, dirty=bool(git(root, "status", "--porcelain",
                       "--ignore-submodules=all")) if repo else None, remotes=remotes))
     source = {}
+    chars = 0
     skipped = []
     for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped):
         name = Path(rel).name
@@ -387,7 +423,11 @@ def profile(root, cfg, exclude=None):
             del p["dependencies"][previous:]
             p.setdefault("unparsed_manifests", []).append(rel)
             p["warnings"].append(f"{rel} 无法完整解析")
-        source[rel] = text
+        chars += len(text)
+        pack = compact and chars > COMPACT_AFTER and len(text) >= 4096
+        source[rel] = _compact_text(text) if pack else text
+    if compact:
+        source = SourceSnapshot(source)
     if skipped:
         p.setdefault("unparsed_manifests", []).extend(skipped)
         p["warnings"].append(f"{len(skipped)} 份依赖或配置文件超出扫描限制或无法读取，未作版本对照")
@@ -396,9 +436,9 @@ def profile(root, cfg, exclude=None):
         # 只允许已扫描的相对路径，不额外打开清单指定的文件。
         p["license"] = guess_license(source.get(posixpath.normpath(declared_file), ""))
     if not p["license"]:
-        for name, content in source.items():
+        for name in source:
             if "/" not in name and name.upper().startswith(("LICENSE", "COPYING")):
-                p["license"] = guess_license(content)
+                p["license"] = guess_license(source[name])
                 if p["license"]:
                     break
     for key in ("plugins", "tests"):
@@ -445,7 +485,8 @@ def analyst_profile(data):
 
 def excerpts(source, budget, *, entries=(), index=None):
     """按路径和正文字符共同计费。保持连续原文及原始行号，文件索引只供定位。"""
-    paths = sorted(k for k, body in source.items() if body and k.rpartition("/")[2].casefold() not in LOCK_NAMES
+    nonempty = source.nonempty_paths() if isinstance(source, SourceSnapshot) else (k for k in source if source[k])
+    paths = sorted(k for k in nonempty if k.rpartition("/")[2].casefold() not in LOCK_NAMES
                    and not detect_secret(k))
     code = [k for k in paths if Path(k).suffix[1:].lower() in LANG
             and Path(k).suffix.lower() not in (".md", ".json", ".toml", ".yaml", ".yml")]

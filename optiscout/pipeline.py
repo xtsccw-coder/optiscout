@@ -372,7 +372,7 @@ class Pipeline:
 
     def scan(self):
         cfg = self.cfg
-        p, source = profile(self.root, cfg, self.scan_exclude())
+        p, source = profile(self.root, cfg, self.scan_exclude(), compact=True)
         if self.args.baseline and not self.args.dry_run and not self.args.offline:
             commands = dict(cfg["baseline"])
             for k in ("test", "bench", "timeout"):

@@ -12,7 +12,7 @@ from .pipeline import Pipeline, RunOptions, new_run, now
 from .privacy import Sanitizer, redact, safe_data, valid_url
 from .records import extract_resume_options, list_runs, optional, patrol_state_name, record_root, report_is_ready
 from .report import reference_view, text
-from .scan import LANG, assign_id, excerpts, profile, verify
+from .scan import LANG, assign_id, excerpts, extract_remotes, profile, project_key as scan_project_key, verify
 from .scout import QUESTIONS, has_assessment, is_secret, license_note, project_hints, strings
 from .search import Search, _repo_name
 
@@ -225,9 +225,9 @@ def _incremental(pipe, state, p, source, delta):
             c["lifecycle_status"] = "fixed"
         elif not all(path in source for path in paths):
             c["lifecycle_status"] = "stale"
-    code = {k: v for k, v in source.items() if k in changed and not is_manifest(k)
-            and Path(k).suffix[1:].lower() in LANG and Path(k).suffix.lower() not in
-            (".md", ".json", ".yaml", ".yml", ".toml")}
+    code = source.subset(k for k in sorted(changed) if k in source and not is_manifest(k)
+                         and Path(k).suffix[1:].lower() in LANG and Path(k).suffix.lower() not in
+                         (".md", ".json", ".yaml", ".yml", ".toml"))
     if code:
         snippets = excerpts(code, pipe.cfg["source_chars"])
         save(pipe.folder / "scan_input.json", snippets=snippets)
@@ -684,7 +684,7 @@ def run_patrol(options: RunOptions, cfg: dict | None = None, *, force_broad: boo
     pipe.event("run_start", "开始巡逻", current=0, total=3)
     pipe.event("stage_start", "检查项目与巡逻基线")
     try:
-        p, source = profile(pipe.root, cfg, record_root(cfg))
+        p, source = profile(pipe.root, cfg, record_root(cfg), compact=True)
         key = doc["project_key"] = p["project_key"]
         if pipe.state.get("project_key") not in (None, key):
             raise ValueError("目标项目身份已变化，请另建巡逻目录")
@@ -734,7 +734,10 @@ def dismiss_change(change_id: str, reason: str = "", *, cfg: dict | None = None,
     if cfg is None:
         cfg = {"record_root": run["record_root"]} if run.get("record_root") and not target else config(saved["config"])
     if target:
-        project_key = profile(check_path(Path(target).resolve()), cfg, record_root(cfg))[0]["project_key"]
+        root = check_path(Path(target).resolve())
+        if not root.is_dir():
+            raise ValueError("目标目录不存在")
+        project_key = scan_project_key(root, extract_remotes(root))
     if not folder:
         for entry in list_runs(cfg):
             if entry["kind"] != "patrol" or entry["status"] != "done":
