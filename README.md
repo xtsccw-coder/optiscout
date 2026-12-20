@@ -1,6 +1,10 @@
 # optiscout
 
+[MIT License](LICENSE) · [Security policy](SECURITY.md)
+
 先找出值得改的代码，再查标准库、现成库和同类项目，最后给出带出处的中文建议。完整侦察按 `scan → scout → report` 运行。之后可以定期巡逻，也可以让模型在独立副本里试改。**只有你运行 adopt，改动才会进入当前分支。工具不会推送。**
+
+当前版本为 `0.1.0`。项目只依赖 Python 3.12 标准库，适合直接从源码目录运行。公开发布前请阅读 [安全问题报告说明](SECURITY.md)、[贡献指南](CONTRIBUTING.md) 和 [变更记录](CHANGELOG.md)。
 
 **权限提醒**　Codex 和 agy 默认使用完全权限。分析员在目标项目内只读浏览，程序对每次调用前后的目标目录做哈希和 Git 状态比较。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
 
@@ -145,7 +149,7 @@ python -B -m optiscout improve "运行目录" 001-C02
 | `codex_script` | 本机可选。配置 `exe`、`task_script`、`via`，由本机脚本处理线路和默认速度档 |
 | `antigravity` | 默认查词、评审和将来的复核者。仅支持能核验 Google LLC 签名的 Windows 官方 agy.exe |
 | `claude` | 可选，清理继承的会话变量，排除用户级设置 |
-| `magpie` | 必须显式配置回环地址 `base_url` 和 `model`，例如 `pick:deepseek,kimi`。每次现查并排除禁用渠道。需要固定渠道时请填完整模型名。配置 `effort` 后通过 `/v1/responses` 传递请求档位，默认输出上限为 32000 个 token，思考较长时可在 `backends.magpie.max_output_tokens` 中调整。不支持时不自动降档重试。未配置档位时沿用 `/v1/messages` |
+| `magpie` | 必须显式配置回环地址 `base_url` 和 `model`，例如 `pick:deepseek,kimi`。每次现查并排除禁用渠道。需要固定渠道时请填完整模型名。`workbuddy/deepseek-v4.1-flash` 与 `workbuddy-ai/deepseek-v4.1-flash` 是两个不同模型，不能混用。配置 `effort` 后通过 `/v1/responses` 传递请求档位，默认输出上限为 32000 个 token，思考较长时可在 `backends.magpie.max_output_tokens` 中调整。不支持时不自动降档重试。未配置档位时沿用 `/v1/messages` |
 | `fake` | [离线样例](tests/fixtures/fake.json) 展示固定应答、按编号应答及模拟搜索数据 |
 
 默认角色由 `roles` 指定，名称是 `analyst`、`scout`、`judge`、`planner`、`executor`、`reviewer`。到 improve 执行前才校验执行者与复核者必须来自不同家族。`compare` 任务交给 judge，`web` 任务交给 scout。可通过 `backends.<后端>.roles.<角色>` 或顶层 `role_options.<角色>` 按角色覆盖 `model`、`effort` 和 Magpie 的 `max_output_tokens`（默认 `antigravity` 对 `scout` 使用 `Gemini 4 Neon (High)`，对 `compare` 和 `judge` 使用 `Gemini 4 Neon (XHigh)`）。可在 `search.providers` 启用模型网页搜索，在 `search.code` 启用可选的 GitHub 代码检索。
