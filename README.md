@@ -8,7 +8,7 @@
 
 ## 安装和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.4 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.4/optiscout-0.1.4.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.5 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.5/optiscout-0.1.5.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git

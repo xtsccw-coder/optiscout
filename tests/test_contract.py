@@ -11,6 +11,7 @@ from optiscout.cli import main
 from optiscout.common import ID_RE, ROOT, read
 from optiscout.pipeline import BudgetExceeded, Pipeline, RunOptions, list_runs, load_run_state, read_events, run_pipeline
 from optiscout.winutil import ProcResult
+from optiscout.records import _reverse_lines, recent_events
 from test_core import FIX, LocalCase
 
 
@@ -131,6 +132,45 @@ class ContractReview(LocalCase):
         (self.folder / "state.json").write_text("{", "utf8")
         self.assertEqual(read_events(self.folder), [{"seq": 1}])
         self.assertIsNone(load_run_state(self.folder)["state"])
+
+    def test_reverse_event_blocks_match_complete_lines(self):
+        for data in (b"", b"\n", b"a", b"abc\n\n", b"abc\r\ndef\npartial", b"\n\nlast\n",
+                     "一行\n🐍\n跨块写入的中文\n还没有结束".encode()):
+            for width in range(1, len(data) + 3):
+                with self.subTest(width=width, data=data):
+                    self.assertEqual(list(_reverse_lines(io.BytesIO(data), width)),
+                                     list(reversed(data.split(b"\n")[:-1])))
+
+    def test_recent_events_match_full_stream_despite_corruption(self):
+        self.folder.mkdir(parents=True)
+        rows = [json.dumps(dict(seq=i, message="中" * (50000 if i == 125 else i)),
+                           ensure_ascii=False).encode() for i in range(1, 153)]
+        invalid = [b'{"seq":true}', b'{"seq":0}', b'{', b'\xff', b'[]', b'['*1500+b']'*1500]
+        path = self.folder / "events.jsonl"
+        path.write_bytes(b"\r\n".join(rows[:130] + invalid + rows[130:]) + b'\n{"seq":153}')
+        self.assertEqual(load_run_state(self.folder)["events"], read_events(self.folder)[-100:])
+        self.assertEqual([r["seq"] for r in recent_events(self.folder)], list(range(53, 153)))
+        self.assertEqual([r["seq"] for r in read_events(self.folder, 150)], [151, 152])
+        self.assertEqual(recent_events(self.folder, 0), [])
+        with path.open("ab") as stream:
+            stream.write(b"\n")
+        self.assertEqual(recent_events(self.folder, 1), [{"seq": 153}])
+
+    def test_recent_events_read_only_tail_and_skip_unfinished_record(self):
+        class Counted(io.BytesIO):
+            read_bytes = 0
+
+            def read(self, n=-1):
+                raw = super().read(n)
+                self.read_bytes += len(raw)
+                return raw
+
+        rows = b"".join(b'{"seq":%d}\n' % n for n in range(1, 50001))
+        stream = Counted(rows + b"unfinished" * 16000)
+        with patch.object(Path, "open", return_value=stream):
+            self.assertEqual(recent_events(self.folder), [{"seq": n} for n in range(49901, 50001)])
+        self.assertLessEqual(stream.read_bytes, 3 * 65536)
+        self.assertFalse(self.folder.exists())
 
     def test_tamper_even_on_backend_failure(self):
         self.options.command = "scan"

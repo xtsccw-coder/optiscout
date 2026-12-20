@@ -1,7 +1,6 @@
 """不创建目录的记录查询接口，以及 CLI 与网页面板共用的状态/续跑辅助函数。"""
 import json
 import os
-from collections import deque
 from pathlib import Path
 
 from .common import ID_RE, check_path, read
@@ -133,20 +132,67 @@ def build_resume_cmd(
     return " ".join(parts)
 
 
+def _event(line):
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(row, dict) and type(row.get("seq")) is int:
+        return row
+    return None
+
+
 def event_rows(folder, after_seq=0):
     try:
         with (folder / "events.jsonl").open("rb") as stream:
             for line in stream:
-                if not line.endswith(b"\n"):
-                    continue
-                try:
-                    event = json.loads(line)
-                except (ValueError, UnicodeError):
-                    continue
-                if isinstance(event, dict) and type(event.get("seq")) is int and event["seq"] > after_seq:
-                    yield event
+                if line.endswith(b"\n") and (row := _event(line)) and row["seq"] > after_seq:
+                    yield row
     except OSError:
         return
+
+
+def _reverse_lines(stream, chunk_size=65536):
+    """倒序读取由换行符结束的完整行。跨块的字节先拼接，避免拆坏 UTF-8。"""
+    pos = stream.seek(0, os.SEEK_END)
+    fragments = None  # 找到首个换行符前，跳过末尾尚未写完的内容。
+    while pos:
+        size = min(chunk_size, pos)
+        pos -= size
+        stream.seek(pos)
+        chunk = stream.read(size)
+        if len(chunk) != size:
+            raise OSError("读取时日志发生截断")
+        parts = chunk.split(b"\n")
+        if len(parts) == 1:
+            if fragments is not None:
+                fragments.append(chunk)
+            continue
+        if fragments is not None:
+            fragments.append(parts[-1])
+            yield b"".join(reversed(fragments))
+        yield from reversed(parts[1:-1])
+        fragments = [parts[0]]
+    if fragments is not None:
+        yield b"".join(reversed(fragments))
+
+
+def recent_events(folder, limit=100):
+    """面板只需最近一页。跳过损坏行后继续向前补足，输出仍按写入顺序排列。"""
+    if limit <= 0:
+        return []
+    rows = []
+    try:
+        with (folder / "events.jsonl").open("rb") as stream:
+            for line in _reverse_lines(stream):
+                if (row := _event(line)) and row["seq"] > 0:
+                    rows.append(row)
+                    if len(rows) == limit:
+                        break
+    except OSError:
+        return []
+    rows.reverse()
+    return rows
 
 
 def read_events(run_dir: str | Path, after_seq: int = 0) -> list[dict]:
@@ -249,7 +295,7 @@ def load_run_state(run_dir: str | Path) -> dict:
         attach_improvements(report, folder, rows=changes)
     return dict(**parts, patrol=optional(folder / "patrol.json"), plans=plans,
                 improvements=changes,
-                run_dir=str(folder), events=list(deque(event_rows(folder), maxlen=100)))
+                run_dir=str(folder), events=recent_events(folder))
 
 
 def find_plan_runs(cfg_or_root, pid: str) -> list[str]:
