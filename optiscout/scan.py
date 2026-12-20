@@ -153,34 +153,81 @@ def _git_paths(root, exclude):
                 yield from paths
 
 
-def _local_paths(root, limit, exclude):
-    rules = []
+def _ignore_rules(text):
+    """无 Git 时按目录解释常见忽略规则，路径分隔符不由普通星号匹配。"""
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        trimmed = line.rstrip(" ")
+        if len(trimmed) < len(line) and (len(trimmed) - len(trimmed.rstrip("\\"))) % 2:
+            trimmed += " "
+        line = trimmed
+        negate = line.startswith("!")
+        pattern = line.removeprefix("!")
+        directory = pattern.endswith("/")
+        pattern = pattern.removesuffix("/")
+        anchored = "/" in pattern
+        pattern = pattern.removeprefix("/")
+        if not pattern:
+            continue
+        # 转成 fnmatch 的字面量写法，保留转义的前导 !、# 及末尾空格。
+        pattern = re.sub(r"\\(.)", lambda m: "[" + m[1] + "]" if m[1] in "*?[" else m[1], pattern)
+        parts = pattern.split("/")
+        if anchored and parts[-1] == "**":
+            parts.append("*")  # a/** 匹配 a 的内容，仍需进入 a 才能处理例外。
+        yield negate, directory, anchored, parts
 
-    def ignored(rel):
-        flag = False
-        for prefix, pattern in rules:
-            if not rel.startswith(prefix):
-                continue
-            path = rel[len(prefix):]
-            pat = pattern.lstrip("!").rstrip("/")
-            if fnmatch.fnmatch(path if "/" in pat else path.split("/")[-1], pat.lstrip("/")):
-                flag = not pattern.startswith("!")
-        return flag
+
+def _match_parts(parts, path):
+    """** 可跨零到多层目录。只回退到最近的 **，不递归展开所有组合。"""
+    i = j = 0
+    star = None
+    while j < len(path):
+        if i < len(parts) and parts[i] == "**":
+            star, start = i, j
+            i += 1
+        elif i < len(parts) and fnmatch.fnmatch(path[j], parts[i]):
+            i += 1
+            j += 1
+        elif star is not None:
+            start += 1
+            i, j = star + 1, start
+        else:
+            return False
+    return i == len(parts)
+
+
+def _local_paths(root, limit, exclude):
+    stack = []
+
+    def ignored(name, is_dir):
+        # 最深层、最靠后的匹配优先。目录被剪枝后不再解释其内部规则。
+        for depth in range(len(stack) - 1, -1, -1):
+            rules = stack[depth][1]
+            for negate, directory, anchored, parts in reversed(rules):
+                if directory and not is_dir:
+                    continue
+                if anchored:
+                    if _match_parts(parts, (*relative[depth:], name)):
+                        return not negate
+                elif fnmatch.fnmatch(name, parts[0]):
+                    return not negate
+        return False
 
     for parent, dirs, names in os.walk(root):
         base = Path(parent)
+        while stack and stack[-1][0] != base.parent:
+            stack.pop()
         ignore = base / ".gitignore"
-        if ignore.is_file() and not ignore.is_symlink() and ignore.stat().st_size <= limit:
-            prefix = "" if base == root else base.relative_to(root).as_posix() + "/"
-            rules.extend((prefix, s.strip()) for s in ignore.read_text("utf8", errors="replace").splitlines()
-                         if s.strip() and not s.startswith("#"))
-        dirs[:] = _scan_dirs(base, dirs, exclude)
-        paths = {name: (base/name).relative_to(root).as_posix() for name in dirs + names}
-        skip = {rel for rel in paths.values() if ignored(rel)}
-        dirs[:] = [d for d in dirs if paths[d] not in skip]
+        rules = []
+        if not ignore.is_symlink() and ignore.is_file() and ignore.stat().st_size <= limit:
+            rules = list(_ignore_rules(ignore.read_text("utf-8-sig", errors="replace")))
+        relative = base.relative_to(root).parts
+        stack.append((base, rules))
+        dirs[:] = [d for d in _scan_dirs(base, dirs, exclude) if not ignored(d, True)]
         for name in sorted(names):
-            if paths[name] not in skip:
-                yield paths[name]
+            if not ignored(name, False):
+                yield (base / name).relative_to(root).as_posix()
 
 
 def files(root, limit, exclude, hashes=None, skipped_manifests=None):

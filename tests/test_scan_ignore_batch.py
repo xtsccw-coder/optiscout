@@ -139,6 +139,38 @@ class ScanIgnoreTests(unittest.TestCase):
                                                   ("src/keep.py", "ok")])
                 self.assertEqual(self.batches, [])
 
+    def test_local_directory_and_root_patterns(self):
+        self.repo = False
+        self.tree = {".": (["src", "cache"], ["same", "top.py", "debug.py"]),
+                     "src": (["sub"], ["top.py", "a.log", "debug.py"]),
+                     "src/sub": ([], ["ok.log", "debug.py"])}
+        self.data[".gitignore"] = b"same/\ncache/\n/top.py\nsrc/*.log\n**/debug.py\n"
+        self.assertEqual(self.collect(), [("same", "ok"), ("src/top.py", "ok"), ("src/sub/ok.log", "ok")])
+        self.assertNotIn("cache", self.visited)
+
+    def test_local_nested_negation_and_literal_names(self):
+        self.repo = False
+        self.tree = {".": (["a", "b"], ["#notes", "!important", "file1.py", "filex.py"]),
+                     "a": (["sub"], ["keep.py", "drop.py"]), "a/sub": ([], ["keep.py"]),
+                     "b": ([], ["keep.py"])}
+        self.data = {".gitignore": b"\\#notes\n\\!important\nfile[0-9].py\n**/keep.py\n",
+                     "a/.gitignore": b"!/keep.py\ndrop.py"}
+        self.assertEqual(self.collect(), [("filex.py", "ok"), ("a/keep.py", "ok")])
+
+    def test_local_globstar_and_exceptions_in_children(self):
+        self.repo = False
+        self.tree = {".": (["a", "b"], []), "a": (["sub"], ["drop", "keep"]),
+                     "a/sub": ([], ["drop", "keep"]), "b": (["q"], ["log1", "log11"]),
+                     "b/q": ([], ["log2", "test"])}
+        self.data[".gitignore"] = b"a/**\n!a/keep\n!a/sub/\n!a/sub/keep\nb/**/log?\n"
+        self.assertEqual(self.collect(), [(k, "ok") for k in ("a/keep", "a/sub/keep", "b/log11", "b/q/test")])
+
+    def test_local_escaped_spaces_and_glob_characters(self):
+        self.repo = False
+        self.tree = {".": ([], ["name ", "name", "a[b]", "ab", "ok"])}
+        self.data[".gitignore"] = b"name\\   \na\\[b]   \n"
+        self.assertEqual(self.collect(), [(k, "ok") for k in ("ab", "name", "ok")])
+
     def test_wide_tree(self):
         dirs = [f"d{i:04d}" for i in range(1000)]
         self.tree = {".": (dirs, [])}

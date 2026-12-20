@@ -8,7 +8,7 @@
 
 ## 安装和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.1 源码](https://github.com/xtsccw-coder/optiscout/archive/refs/tags/v0.1.1.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.2 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.2/optiscout-0.1.2.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -28,6 +28,8 @@ python -B -m optiscout web --config tests/fixtures/fake.json --run runs/sample -
 ```
 
 准备分析自己的项目时，运行 `python -B -m optiscout doctor` 检查环境。试改和采纳需要 Git，GitHub CLI 可选。Windows 也可使用 `optiscout.cmd`。面板中复制的命令以 `optiscout` 开头，若未加入 PATH，请在源码目录中将它替换为 `python -B -m optiscout`。
+
+没有 Git 或扫描解压目录时，程序也会逐层读取项目内的 `.gitignore`。支持仅限目录的规则、根路径、`**` 跨目录匹配和 `!` 例外。仍请把敏感资料移出目标目录，忽略规则不能替代权限隔离。
 
 ## 常用命令
 
