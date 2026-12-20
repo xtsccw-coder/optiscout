@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import shutil
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +107,19 @@ class ContractReview(LocalCase):
         self.assertEqual(list_runs(self.cfg), list_runs(self.folder.parent))
         self.assertEqual(list_runs(self.cfg)[0]["counts"], report["counts"])
         self.assertEqual(list_runs(self.cfg)[0]["project_key"], report["profile"]["project_key"])
+
+    def test_project_and_run_aliases_use_the_same_canonical_paths(self):
+        from optiscout.plan import plan
+        # 保留系统 TEMP 的原始写法，覆盖 Windows runner 使用短目录名的情况。
+        alias = Path(tempfile.gettempdir()) / self.work.name / "project" / ".."
+        self.options.target = str(alias / "project")
+        self.options.run_dir = str(alias / "records" / "one")
+        result = run_pipeline(self.options, self.cfg)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["run_dir"], str(self.folder))
+        self.assertEqual(read(self.folder / "state.json")["target"], str(self.target))
+        self.assertEqual(result["report"]["top3"][0]["next_cmd"], f'optiscout plan "{self.folder}" --only C02')
+        self.assertEqual(plan(self.options.run_dir, only="C02", cfg=self.cfg)["candidate_id"], "C02")
 
     def test_no_writes_and_partial_events(self):
         self.assertEqual(list_runs(self.cfg), [])

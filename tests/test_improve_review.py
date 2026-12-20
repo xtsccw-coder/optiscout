@@ -26,7 +26,7 @@ from test_improve import ImproveCase
 
 class BoundaryTests(ImproveCase):
     def test_junction_preserves_both_targets(self):
-        self.assertTrue(self.target.is_relative_to(Path(tempfile.gettempdir())))
+        self.assertTrue(self.target.is_relative_to(Path(tempfile.gettempdir()).resolve()))
         self.create()
         outside = self.put("victim/nested/precious.txt", "external contents")
         main = self.put("project/untracked_user_dir/wip.txt", "user contents")

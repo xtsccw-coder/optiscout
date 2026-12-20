@@ -20,7 +20,9 @@ class LocalCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix=".test-")
         self.addCleanup(directory.cleanup)
-        self.work = Path(directory.name)
+        # Windows 的 TEMP 可能含 8.3 短名。与程序入口一样使用实际目录，
+        # 避免把同一位置的长、短路径误判为越界或工作目录发生了改变。
+        self.work = Path(directory.name).resolve()
         self.cfg = config(FIX / "fake.json")
 
     def put(self, rel, text):
@@ -70,7 +72,7 @@ class ScanTests(LocalCase):
     def test_ignore(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.work = Path(directory.name)
+        self.work = Path(directory.name).resolve()
         self.assertEqual(run_process(["git", "init", "-q"], cwd=self.work, timeout=10).returncode, 0)
         self.cfg["max_file_bytes"] = 100
         self.put(".gitignore", "*.skip\nnested/tmp/\n")
