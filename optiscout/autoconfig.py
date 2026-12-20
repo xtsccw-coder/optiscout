@@ -37,6 +37,9 @@ def portable_path(path: str) -> str:
 
 
 def find_agy() -> str:
+    # 与实际启动条件一致。其他平台上即使有同名命令也不能验证 Windows 签名。
+    if os.name != "nt":
+        return ""
     for name in ("agy.exe", "agy"):
         found = shutil.which(name)
         if found:
@@ -80,9 +83,15 @@ def antigravity_stamp_path() -> str:
 def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425) -> dict:
     codex_exe = find_codex()
     agy_exe = find_agy()
-    agy_signed = False
-    if agy_exe:
-        agy_signed = True if (not check_signature or os.name != "nt") else google_signed(agy_exe)
+    agy_signed = bool(agy_exe and check_signature and google_signed(agy_exe))
+    if not agy_exe:
+        agy_info = "未找到 agy.exe" if os.name == "nt" else "仅支持在 Windows 上验证并使用 agy.exe"
+    elif not check_signature:
+        agy_info = "找到 agy.exe，未检查签名，不能自动选用"
+    elif agy_signed:
+        agy_info = "已找到 agy.exe 且 Google LLC 签名有效"
+    else:
+        agy_info = "找到 agy.exe 但未通过 Google LLC 签名校验"
     claude_exe = find_claude()
     magpie_online = listening("127.0.0.1", magpie_port)
     gh_exe = find_gh()
@@ -99,13 +108,7 @@ def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425)
             "exe": agy_exe,
             "signed": agy_signed,
             "stamp_file": antigravity_stamp_path(),
-            "info": (
-                "已找到 agy.exe 且 Google LLC 签名有效"
-                if agy_exe and agy_signed
-                else "找到 agy.exe 但未通过 Google LLC 签名校验"
-                if agy_exe
-                else "未找到 agy.exe"
-            ),
+            "info": agy_info,
         },
         "claude": {
             "available": bool(claude_exe),

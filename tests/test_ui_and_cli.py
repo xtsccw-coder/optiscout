@@ -1,5 +1,6 @@
 import contextlib
 import http.client
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -14,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from optiscout.autoconfig import build_local_config, ensure_local_config
+from optiscout.autoconfig import build_local_config, detect_environment, ensure_local_config, find_agy
 from optiscout.cli import error_info, main, normalize_argv
 from optiscout.common import ROOT, merge, read, save, validate_config
 from optiscout.patrol import dismiss_change, run_patrol
@@ -268,7 +269,9 @@ class CliUsabilityTests(LocalCase):
 
     def test_pythonw_launcher_logs_nonzero_exit(self):
         # M2: pythonw 无控制台（stdout/stderr=None）遇到非零退出码必写脱敏错误日志
-        spec = importlib.util.spec_from_file_location("optiscout_ui_mod", str(ROOT / "optiscout_ui.pyw"))
+        # Linux 默认不注册 .pyw，仍应覆盖无控制台时的日志与脱敏逻辑。
+        loader = importlib.machinery.SourceFileLoader("optiscout_ui_mod", str(ROOT / "optiscout_ui.pyw"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         fake_home = self.work / "fake_home"
@@ -299,6 +302,20 @@ class AutoConfigTests(LocalCase):
             obj = patch(name, side_effect=AssertionError("禁止实际联网或启动模型"))
             obj.start()
             self.addCleanup(obj.stop)
+
+    def test_unverified_agy_is_never_auto_selected(self):
+        with patch("optiscout.autoconfig.os.name", "posix"), \
+                patch("optiscout.autoconfig.shutil.which", return_value="/bin/agy"):
+            self.assertEqual(find_agy(), "")
+        with patch("optiscout.autoconfig.find_agy", return_value="agy.exe"), \
+                patch("optiscout.autoconfig.find_codex", return_value="codex"), \
+                patch("optiscout.autoconfig.google_signed") as verify, \
+                patch("optiscout.autoconfig.listening", return_value=False):
+            detected = detect_environment(check_signature=False)
+        verify.assert_not_called()
+        self.assertFalse(detected["antigravity"]["signed"])
+        self.assertFalse(detected["antigravity"]["available"])
+        self.assertNotIn("antigravity", build_local_config(detected)[0]["roles"].values())
 
     def test_dual_single_claude_magpie_excluded_and_concurrent_race(self):
         fake_codex = str(self.put("codex.exe", "stub"))

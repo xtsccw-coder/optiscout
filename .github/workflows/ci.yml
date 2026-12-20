@@ -2,6 +2,7 @@ name: Offline tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -11,21 +12,27 @@ jobs:
   test:
     name: Python ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Compile Python modules
         run: python -B -m compileall -q optiscout
       - name: Check browser JavaScript
         run: node --check optiscout/static/app.js
+      - name: Run the offline quick start
+        run: python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures/fake.json --offline --run-dir runs/sample
       - name: Run offline test suite
         run: python -B -m unittest discover -s tests -v

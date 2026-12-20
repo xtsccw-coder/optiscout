@@ -1,24 +1,33 @@
 # optiscout
 
-[MIT License](LICENSE) · [Security policy](SECURITY.md)
+[最新版本](https://github.com/xtsccw-coder/optiscout/releases/latest) · [MIT 许可证](LICENSE) · [安全问题报告](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [变更记录](CHANGELOG.md)
 
 先找出值得改的代码，再查标准库、现成库和同类项目，最后给出带出处的中文建议。完整侦察按 `scan → scout → report` 运行。之后可以定期巡逻，也可以让模型在独立副本里试改。**只有你运行 adopt，改动才会进入当前分支。工具不会推送。**
-
-当前版本为 `0.1.0`。项目只依赖 Python 3.12 标准库，适合直接从源码目录运行。公开发布前请阅读 [安全问题报告说明](SECURITY.md)、[贡献指南](CONTRIBUTING.md) 和 [变更记录](CHANGELOG.md)。
 
 **权限提醒**　Codex 和 agy 默认使用完全权限。分析员在目标项目内只读浏览，程序对每次调用前后的目标目录做哈希和 Git 状态比较。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
 
 ## 安装和离线体验
 
-需要 Python 3.12，只用标准库。在项目根目录运行，无须安装包。Git 用于读取版本信息，GitHub CLI 可选。Windows 下也可以使用 `optiscout.cmd` 或 `python -B optiscout.py`。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.0 源码](https://github.com/xtsccw-coder/optiscout/archive/refs/tags/v0.1.0.zip)，进入解压目录。也可以用 Git 获取代码。
 
-```powershell
-python -B -m optiscout doctor
-python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures/fake.json --offline --run-dir runs/sample
-python -B -m unittest discover -s tests -v
+```sh
+git clone https://github.com/xtsccw-coder/optiscout.git
+cd optiscout
 ```
 
-打开 [演示报告](runs/sample/report.md)。这个示例用固定的模型答卷和搜索数据，展示了缓存替换、去重、重试取舍和竞品反馈。示例链接和统计值只用于演示。报告和本机配置均已忽略，首次使用要先生成报告。
+在项目根目录运行下面的示例。它使用固定答卷和模拟检索数据，无须模型账号。若系统用 `python3.12` 启动 Python，请替换命令开头的 `python`。
+
+```powershell
+python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures/fake.json --offline --run-dir runs/sample
+```
+
+打开本机的 `runs/sample/report.md`，可以看到保序去重、缓存替换和参数校验三条建议。示例链接和统计值只用于演示。也可以用下面的命令在浏览器里查看报告，按 Ctrl+C 退出服务。
+
+```sh
+python -B -m optiscout web --config tests/fixtures/fake.json --run runs/sample --browser
+```
+
+准备分析自己的项目时，运行 `python -B -m optiscout doctor` 检查环境。试改和采纳需要 Git，GitHub CLI 可选。Windows 也可使用 `optiscout.cmd`。面板中复制的命令以 `optiscout` 开头，若未加入 PATH，请在源码目录中将它替换为 `python -B -m optiscout`。
 
 ## 常用命令
 
@@ -147,7 +156,7 @@ python -B -m optiscout improve "运行目录" 001-C02
 |---|---|
 | `codex_exec` | 公开默认分析员、规划者和执行者。使用 PATH 或 `backends.codex_exec.exe`，直接运行 Codex CLI。默认全权限，可设置 sandbox |
 | `codex_script` | 本机可选。配置 `exe`、`task_script`、`via`，由本机脚本处理线路和默认速度档 |
-| `antigravity` | 默认查词、评审和将来的复核者。仅支持能核验 Google LLC 签名的 Windows 官方 agy.exe |
+| `antigravity` | 默认查词、评审和复核者。仅支持能核验 Google LLC 签名的 Windows 官方 agy.exe |
 | `claude` | 可选，清理继承的会话变量，排除用户级设置 |
 | `magpie` | 必须显式配置回环地址 `base_url` 和 `model`，例如 `pick:deepseek,kimi`。每次现查并排除禁用渠道。需要固定渠道时请填完整模型名。`workbuddy/deepseek-v4.1-flash` 与 `workbuddy-ai/deepseek-v4.1-flash` 是两个不同模型，不能混用。配置 `effort` 后通过 `/v1/responses` 传递请求档位，默认输出上限为 32000 个 token，思考较长时可在 `backends.magpie.max_output_tokens` 中调整。不支持时不自动降档重试。未配置档位时沿用 `/v1/messages` |
 | `fake` | [离线样例](tests/fixtures/fake.json) 展示固定应答、按编号应答及模拟搜索数据 |
@@ -156,7 +165,7 @@ python -B -m optiscout improve "运行目录" 001-C02
 
 ## 安全边界
 
-- 只有技术白名单内的词可以发往检索接口（静态词表打包在 `optiscout/vocab_data.json`，可离线运行 `tools/build_vocab.py` 更新，运行时不联网；支持各段均为公开词的下划线/点号标识符，净化后信息不足或过于泛化的查询不会外发）。当前用户名、主机名、目录名、远端仓库名称和 `private_terms` 优先拦截。可将确认公开的英文技术词加入 `public_terms`。原始查询只在本地留档。查不到冷门词时先看 `queries.json`。
+- 检索前用本地词表 `optiscout/vocab_data.json` 过滤查询。只允许公开技术词和各段均为公开词的下划线或点号标识符。净化后信息不足或过于泛化的查询不会外发。当前用户名、主机名、目录名、远端仓库名称和 `private_terms` 优先拦截。可将确认公开的英文技术词加入 `public_terms`。查不到冷门词时先看本地的 `queries.json`。正常使用无须更新词表，手动运行 `tools/build_vocab.py` 会联网获取公开包名。
 - 仓库文本、外部描述和模型答卷都是不可信数据。不会克隆、下载或运行外部项目。普通参考链接须命中本次候选结果，标准库限已知官方文档站点。GPL/AGPL 只借思路，许可结论还需人工确认。
 - agy 每次实际启动前检查签名，用命名互斥量串行，两次调用之间至少留 10 秒。不读取其用户数据、不抽取凭据、保留系统网络代理设置。magpie 禁用 Gemini、Google、Antigravity、Vertex、auto/ 和 openai/ 渠道。
 - 报告和日志对疑似密钥做遮蔽。**运行目录仍属于敏感材料**，可能包含私有源码、查询原文和模型原始输出。请保存在受控位置，勿直接发布。技术词过滤只管公开检索，不能阻止授权的模型服务看到输入，也不能证明模型自带搜索工具完全遵循提示词。

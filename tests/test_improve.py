@@ -399,7 +399,7 @@ class ImproveTests(ImproveCase):
             self.create(verify_commands=[], metric=dict(metric, json_path="x"))
 
     def test_unicode_long_path_and_char_limit(self):
-        name = "/".join(["长路径" * 8] * 7) + "/测试 文件.py"
+        name = "/".join(["长路径" * 8] * 8) + "/测试 文件.py"
         self.create(allowed_scope=["main.py", name])
         self.assertGreater(len(str(self.wt / name)), 260)
         s = self.execute(max_input_chars=1)
