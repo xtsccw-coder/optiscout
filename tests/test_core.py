@@ -127,6 +127,37 @@ class ScanTests(LocalCase):
         old, _ = dependency_delta({}, dict(dependencies=[], locked_dependencies={"uv.lock": ["a 1"]}), {"uv.lock"})
         self.assertEqual((old["uncompared_locks"], old["added"]), (1, 0))
 
+    def test_go_checksum_versions_are_deduplicated_and_stay_local(self):
+        checksum = "h1:" + "A" * 43 + "="
+        versions = ["v1.2.0", "v1.3.0-rc.1", "v0.0.0-20220101000000-abcdef123456", "v2.0.0+incompatible"]
+        rows = "".join(f"example.org/Org/lib {v}{end} {checksum}\n"
+                       for v in versions for end in ("", "/go.mod"))
+        for path in ("sub/go.sum", "go.work.sum"):
+            self.put(path, rows)
+        p, source = profile(self.work, self.cfg)
+        self.assertEqual(p["locked_dependencies"],
+                         {k: sorted("example.org/Org/lib " + v for v in versions) for k in source})
+        self.assertEqual(len(source), 2)
+        self.assertNotIn(checksum, str(p))
+        self.assertNotIn("example.org/Org", str(analyst_profile(p)))
+        self.assertEqual(excerpts(source, 60000), {})
+        self.assertEqual(lock_packages("go.sum", ""), [])
+
+    def test_bad_go_checksum_file_cannot_remove_or_inject_modules(self):
+        checksum = "h1:" + "A" * 43 + "="
+        good = "example.org/lib v1.2.3 " + checksum + "\n"
+        for bad in ["broken", "example.org/lib v1.2.3 h1:short", "../file v1.0.0 " + checksum,
+                    "example.org/../f v1.0.0 " + checksum, "https://example.org/lib v1.0.0 " + checksum,
+                    "example.org/lib v2.3.4/other " + checksum, "example.org/lib invalid " + checksum]:
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                lock_packages("go.sum", good + bad)
+        self.put("go.sum", good + "bad")
+        p, _ = profile(self.work, self.cfg)
+        self.assertEqual(p["unparsed_manifests"], ["go.sum"])
+        before = dict(baseline_locks={"go.sum": ["example.org/lib v1.0.0"]})
+        d, _ = dependency_delta(before, p, {"go.sum"})
+        self.assertEqual((d["items"], d["uncompared_locks"]), ([], 1))
+
     def test_manifests(self):
         self.put("requirements-dev.txt", "# note\nrequests>=2 # x\n")
         self.put("pyproject.toml", '[project]\ndependencies=["click"]\n[project.optional-dependencies]\ntest=["pytest"]\n'

@@ -187,6 +187,9 @@ class Frontend1Tests(ImproveCase):
         self.assertIn("7 more omitted", html)
         self.assertNotIn("<script>alert", html)
         self.assertIn("&lt;script&gt;", html)
+        delta["items"] = [dict(group="go_sum", file="go.sum", after="example.org/lib v1.0.0")]
+        self.assertIn("Go 校验记录", _render_in_node(view, tab="patrol")["view"])
+        self.assertIn("Go checksum entry", _render_in_node(view, tab="patrol", lang="en")["view"])
         delta["items"] = "damaged"
         self.assertNotIn("dep-row", _render_in_node(view, tab="patrol")["view"])
 

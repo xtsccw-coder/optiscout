@@ -58,6 +58,26 @@ class PatrolTests(BatchCase):
         self.assertNotIn("dependency_delta", later["project_changes"])
         self.assertEqual(self.patrol(max_calls=0)["changes"], [])
 
+    def test_go_sum_changes_are_records_not_upgrades(self):
+        checksum = "h1:" + "A" * 43 + "="
+        lock = self.put("project/go.sum", f"example.com/lib v1.0.0 {checksum}\n")
+        self.patrol()
+        lock.write_text(f"example.com/lib v1.1.0 {checksum}\nexample.com/lib v1.1.0/go.mod {checksum}\n", "utf8")
+        current = self.patrol()
+        delta = current["project_changes"]["dependency_delta"]
+        self.assertEqual((delta["added"], delta["removed"], delta["updated"]), (1, 1, 0))
+        self.assertEqual({r["group"] for r in delta["items"]}, {"go_sum"})
+        self.assertIn("Go 校验记录", Path(current["report_path"]).read_text("utf8"))
+        prompts = list((Path(current["run_dir"]) / "calls").glob("*patrol_judge.prompt.md"))
+        self.assertTrue(prompts)
+        for path in prompts:
+            self.assertNotIn(checksum, path.read_text("utf8"))
+        later = self.patrol(max_calls=0)
+        self.assertEqual(len(later["pushed"]), current["pending_count"])
+        self.assertNotIn("dependency_delta", later["project_changes"])
+        self.assertTrue(all(row["dependency_delta"] == delta for row in later["pushed"]))
+        self.assertEqual(self.patrol(max_calls=0)["changes"], [])
+
     def test_lock_only_change_is_visible_without_an_open_candidate(self):
         self.options = replace(self.options, max_candidates=0)
         self.cfg["max_feature_gaps"] = 0

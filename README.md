@@ -8,7 +8,7 @@
 
 ## 安装和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.2 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.2/optiscout-0.1.2.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.3 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.3/optiscout-0.1.3.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -86,6 +86,8 @@ python -B -m optiscout reject 001-C02 --run-dir runs/sample "需要调整"
 每次查看运行目录里的 `patrol.md` 或 `patrol.json`。默认每轮最多提醒 3 项。超过 `patrol.max_push` 的建议仍在当轮报告中，后续巡逻优先补发仍有效的内容，单纯补发不再调用评审模型。已驳回、过期或被新版本取代的提醒会跳过。设置 `patrol.notify` 为 `true` 可通过本地事件流订阅 `patrol_notification`，不会向外部服务发送消息。需要驳回时用报告里的命令，也可以用 `--project <目标目录或项目键>` 选择项目。不同运行可重复使用同一编号，建议明确指定运行目录。
 
 巡逻会在本地比较依赖声明和 `package-lock.json`、`npm-shrinkwrap.json`、`Cargo.lock`、`poetry.lock`、`uv.lock` 中可识别的包名和版本。无法解析的 Git、URL、路径来源或损坏清单会标为待核对。大依赖项目只把变化摘要交给评审，原始清单仍留在本地记录中。
+
+对 `go.sum` 和 `go.work.sum`，巡逻会列出新增、移除的模块版本，合并同版本的重复记录。按 [Go 模块文档](https://go.dev/ref/mod#go-sum-files)，校验文件可能保留旧版本。请结合 `go.mod` 确认实际依赖。
 
 默认每轮最多调用模型 20 次，输入共 240000 个字符。看到「未查完」时，使用输出的续跑命令，保留原来的 `--run-dir`，可加 `--max-calls 40 --max-input-chars 480000`。续跑有新一轮预算，已完成的相同答卷不重复计费。失败、未查完、预演和发生只读变动警报的巡逻不会更新基线。项目基线及缓存保存在记录根目录的 `_projects/<项目键>/`，共享接口限流记录在 `_projects/_rate_limit.json`。
 

@@ -63,6 +63,7 @@
       },
       dependency_more: (n) => `另有 ${n} 项未展开，请对照原始清单。`,
       dependency_lock: "锁定版本",
+      dependency_go_sum: "Go 校验记录",
       plan_title: "方案与白名单审批", plan_empty_title: "当前运行还没有生成改进方案",
       plan_empty_body: "在「行动清单」或「巡逻变化」卡片中复制 `optiscout plan` 命令生成自包含任务书后，审批状态会自动展示在这里。",
       plan_stale: "任务书已修改，请重新审查后再批准。",
@@ -202,6 +203,7 @@
       },
       dependency_more: (n) => `${n} more omitted. Check the original manifests.`,
       dependency_lock: "Locked version",
+      dependency_go_sum: "Go checksum entry",
       plan_title: "Plans & Whitelist Approval", plan_empty_title: "No Plans Generated Yet",
       plan_empty_body: "Copy an `optiscout plan` command from Actions or Patrol cards to generate a self-contained brief; approval status will appear here.",
       plan_stale: "The plan has changed. Review it again before approving.",
@@ -781,7 +783,8 @@
     return `<details class="dep-delta"${rows.length <= 5 ? " open" : ""}>
       <summary>${title}</summary>
       ${rows.map((d) => {
-        const group = d.group === "lock" ? T("dependency_lock") : d.group;
+        const group = d.group === "lock" ? T("dependency_lock") :
+          d.group === "go_sum" ? T("dependency_go_sum") : d.group;
         return `<div class="dep-row">
           <span class="muted">${esc(d.file)}${group ? " · " + esc(group) : ""}</span>
           <code>${esc(d.before || "—")}</code><span class="muted">→</span><code>${esc(d.after || "—")}</code>
