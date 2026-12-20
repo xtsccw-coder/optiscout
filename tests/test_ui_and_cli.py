@@ -51,11 +51,14 @@ class CmdLauncherTests(LocalCase):
         cfg_patch["record_root"] = str(records)
         save(cfg_path, **cfg_patch)
 
+        def launch_cmd(script, *args):
+            # /s /c 会剥掉命令首尾的一对引号。另包一层，保留脚本和参数各自的引号。
+            command = " ".join(f'"{arg}"' for arg in (ROOT / script, *args))
+            return f'cmd.exe /d /v:off /s /c "{command}"'
+
         # 绝对路径调用 optiscout.cmd + 含特殊字符目录 + --offline --config --json：零 pause、完整透传、退出码 0
-        cmd_exe = str(ROOT / "optiscout.cmd")
         proc = subprocess.run(
-            ["cmd.exe", "/d", "/c", cmd_exe, str(weird_proj), "--run-dir", str(run_dir),
-             "--offline", "--config", str(cfg_path), "--json"],
+            launch_cmd("optiscout.cmd", weird_proj, "--run-dir", run_dir, "--offline", "--config", cfg_path, "--json"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -70,7 +73,7 @@ class CmdLauncherTests(LocalCase):
 
         # 失败调用必须真实透传非零退出码（不吞成 0）
         proc_fail = subprocess.run(
-            ["cmd.exe", "/d", "/c", cmd_exe, "./no_such_dir_cmd_test", "--json"],
+            launch_cmd("optiscout.cmd", "./no_such_dir_cmd_test", "--json"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -84,7 +87,7 @@ class CmdLauncherTests(LocalCase):
         # 隔离 python 时返回 9009 且绝不挂在 pause
         env_no_py = dict(os.environ, PATH=str(self.work))
         proc_9009 = subprocess.run(
-            ["cmd.exe", "/d", "/c", cmd_exe, str(weird_proj)],
+            launch_cmd("optiscout.cmd", weird_proj),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             env=env_no_py,
@@ -95,7 +98,7 @@ class CmdLauncherTests(LocalCase):
         # 独立拖拽脚本在 OPTISCOUT_NO_PAUSE=1 下同样真实透传非零退出码
         env_drop = dict(os.environ, OPTISCOUT_NO_PAUSE="1")
         proc_drop = subprocess.run(
-            ["cmd.exe", "/d", "/c", str(ROOT / "optiscout-drop.cmd"), "./no_such_drop_dir"],
+            launch_cmd("optiscout-drop.cmd", "./no_such_drop_dir"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             env=env_drop,
