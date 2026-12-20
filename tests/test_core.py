@@ -5,11 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from optiscout.common import ROOT, config, read, save, validate_improve_roles
+from optiscout.common import ROOT, config, prompt_json, read, save, validate_improve_roles
+from optiscout.dependencies import dependency_delta, lock_packages
 from optiscout.scan import git
 from optiscout.winutil import run_process
 from optiscout.privacy import Sanitizer, redact, valid_url
-from optiscout.scan import baseline, profile, verify
+from optiscout.scan import analyst_profile, baseline, excerpts, profile, verify
 from optiscout.scout import card
 from optiscout.search import Search
 
@@ -33,6 +34,99 @@ class LocalCase(unittest.TestCase):
 
 
 class ScanTests(LocalCase):
+    def test_lock_files_are_local_version_snapshots(self):
+        npm = '{"packages":{"":{"name":"demo"},"node_modules/a":{"version":"1.2.3"},"node_modules/@scope/b":{"version":"2.0.0"}}}'
+        self.assertEqual(lock_packages("package-lock.json", npm), ["@scope/b 2.0.0", "a 1.2.3"])
+        cargo = '[[package]]\nname = "a"\nversion = "1.2.3"\n\n[[package]]\nname = "b"\nversion = "0.4.0"\n'
+        self.assertEqual(lock_packages("Cargo.lock", cargo), ["a 1.2.3", "b 0.4.0"])
+        with self.assertRaises(ValueError):
+            lock_packages("uv.lock", '[[package]]\nname = "a"\nversion = "git+https://example.org/a"\n')
+
+    def test_lock_formats_keep_versions_but_never_include_registry_locations(self):
+        npm = ('{"dependencies":{"a":{"version":"1.0.0","dependencies":{"b":{"version":"2.1.0"}}},'
+               '"b":{"version":"2.0.0","resolved":"https://registry.invalid/opaque-path"}}}')
+        self.put("app/npm-shrinkwrap.json", npm)
+        self.put("app/Package-Lock.JSON", '{"packages":{"node_modules/a":{"version":"1.0.0"},'
+                 '"node_modules/local":{"link":true,"resolved":"../local"},'
+                 '"node_modules/b/node_modules/a":{"version":"1.0.0"}},'
+                 '"dependencies":{"ignored":{"version":"3.0.0"}}}')
+        self.put("python/uv.lock", '[[package]]\nname="root"\nsource={virtual="."}\n'
+                 '[[package]]\nname="a"\nversion="1.0+cpu"\nsource={registry="https://registry.invalid"}\n')
+        self.put("python/poetry.lock", '[[package]]\nname="b"\nversion="1.0rc1"\n')
+        p, source = profile(self.work, self.cfg)
+        self.assertFalse(p["warnings"])
+        self.assertEqual(p["locked_dependencies"], {
+            "app/npm-shrinkwrap.json": ["a 1.0.0", "b 2.0.0", "b 2.1.0"],
+            "app/Package-Lock.JSON": ["a 1.0.0"],
+            "python/uv.lock": ["a 1.0+cpu"], "python/poetry.lock": ["b 1.0rc1"]})
+        self.assertFalse(p["dependencies"])
+        self.assertNotIn("registry.invalid", str(p))
+        self.assertNotIn("locked_dependencies", analyst_profile(p))
+        self.assertEqual(excerpts(source, 60000), {})
+
+    def test_large_or_invalid_files_are_not_treated_as_removing_every_package(self):
+        manifest = self.put("package.json", '{"dependencies":{"a":"1"}}')
+        p, _ = profile(self.work, self.cfg)
+        self.cfg["max_file_bytes"] = 100
+        for content in (b" " * 101, b"\xff", b"\0x"):
+            manifest.write_bytes(content)
+            damaged, _ = profile(self.work, self.cfg)
+            self.assertTrue(damaged["warnings"])
+            self.assertEqual(damaged["unparsed_manifests"], ["package.json"])
+            d, _ = dependency_delta(dict(baseline_dependencies=p["dependencies"]), damaged, {"package.json"})
+            self.assertEqual((d["removed"], d["uncompared_manifests"]), (0, 1))
+
+    def test_analyst_profile_caps_large_dependency_list(self):
+        data = dict(name="demo", languages={}, plugins=[], license=None,
+                    dependencies=[dict(file="requirements.txt", group="pip", spec=f"pkg-{i}==1")
+                                  for i in range(1000)], files=1, lines=1, entries=[], tests=[], warnings=[])
+        view = analyst_profile(data)
+        self.assertLessEqual(len(view["dependencies"]), 120)
+        self.assertEqual(view["dependencies_omitted"], 880)
+        self.assertEqual(len(data["dependencies"]), 1000)
+        data["dependencies"][0]["spec"] = "<" * 5000
+        view = analyst_profile(data)
+        self.assertEqual(view["dependencies_omitted"], 881)
+        self.assertLessEqual(len(prompt_json(view["dependencies"])), 12000)
+        self.assertEqual(view["dependencies"][-1]["spec"], "pkg-999==1")
+
+    def test_dependency_delta_pairs_versions_without_sending_full_manifest(self):
+        before = dict(baseline_dependencies=[
+            dict(file="requirements.txt", group="pip", spec="a==1.0"),
+            dict(file="requirements.txt", group="pip", spec="keep==1.0"),
+        ], baseline_locks={"package-lock.json": ["a 1.0.0"]})
+        profile = dict(dependencies=[
+            dict(file="requirements.txt", group="pip", spec="a==2.0"),
+            dict(file="requirements.txt", group="pip", spec="keep==1.0"),
+        ], locked_dependencies={"package-lock.json": ["a 2.0.0"]})
+        delta, names = dependency_delta(before, profile, {"requirements.txt": "x", "package-lock.json": "y"})
+        self.assertEqual(delta["updated"], 2)
+        self.assertEqual({row["file"] for row in delta["items"]}, {"requirements.txt", "package-lock.json"})
+        self.assertIn("a", names)
+        self.assertNotIn("keep", names)
+
+    def test_dependency_delta_counts_duplicates_and_never_pairs_ambiguous_versions(self):
+        def rows(*specs):
+            return [dict(file="requirements.txt", group="pip", spec=s) for s in specs]
+        before = dict(baseline_dependencies=rows("a==1", "a==2", "b", "b"))
+        after = dict(dependencies=rows("b", "a==3", "a==4"))
+        d, _ = dependency_delta(before, after, {"requirements.txt"})
+        self.assertEqual((d["added"], d["removed"], d["updated"]), (2, 3, 0))
+        self.assertTrue(all((r["before"] is None) != (r["after"] is None) for r in d["items"]))
+        after["dependencies"].reverse()
+        self.assertEqual(d, dependency_delta(before, after, {"requirements.txt"})[0])
+
+    def test_dependency_delta_limits_display_not_affected_package_detection(self):
+        specs = ["a" + "<" * 2000] + [f"b{i:03}==1" for i in range(100)]
+        after = dict(dependencies=[dict(file="requirements.txt", group="pip", spec=s) for s in specs])
+        d, names = dependency_delta({}, after, {"requirements.txt"})
+        self.assertEqual((d["added"], d["omitted"], len(d["items"])), (101, 77, 24))
+        self.assertLessEqual(len(prompt_json(d["items"])), 6000)
+        self.assertIn("b099", names)
+        self.assertNotIn("b099", str(d["items"]))
+        old, _ = dependency_delta({}, dict(dependencies=[], locked_dependencies={"uv.lock": ["a 1"]}), {"uv.lock"})
+        self.assertEqual((old["uncompared_locks"], old["added"]), (1, 0))
+
     def test_manifests(self):
         self.put("requirements-dev.txt", "# note\nrequests>=2 # x\n")
         self.put("pyproject.toml", '[project]\ndependencies=["click"]\n[project.optional-dependencies]\ntest=["pytest"]\n'

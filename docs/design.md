@@ -20,7 +20,7 @@
 
 遍历 UTF-8 文本文件，跳过构建目录、依赖、虚拟环境、链接、常见密钥文件和超过 `max_file_bytes` 的文件。Git 仓库按目录层级把同一层的路径分批交给 `git check-ignore`（每批最多 1024 条或 256 KB），被忽略的目录不进入，输出仍保持原来的深度优先顺序。Git 的 check-ignore 退出码 1 表示没有命中，检查报错或超时会停止扫描。无 Git 或父仓库已忽略整个目标时在目录内简化匹配。按扩展名统计文件数和行数，读取 HEAD、工作区状态和去除 URL 凭据的远端。统计值只覆盖纳入扫描的文本。
 
-识别 requirements 清单、pyproject 的项目、构建、可选和 Poetry 依赖、npm 各类依赖、Cargo 依赖与工作区、Go require 块。读取常见入口、脚本、测试线索和许可证。通过 contributes、manifest_version、minAppVersion、plugin.json 或 SKILL.md 识别 VS Code、Chrome、Obsidian 和 Claude Code。解析失败进 warnings，其他文件继续。
+识别 requirements 清单、pyproject 的项目、构建、可选和 Poetry 依赖、npm 各类依赖、Cargo 依赖与工作区、Go require 块。仅在本地解析 package-lock/npm-shrinkwrap、Cargo.lock、poetry.lock 和 uv.lock 的可识别包名与版本，不把 URL、Git 或路径来源猜成版本。分析员输入对超大依赖清单抽样并标明省略数量。巡逻比较依赖声明和锁文件里的版本，只把新增、移除和唯一版本变化摘要交给评审，避免把整份清单重复发出。读取常见入口、脚本、测试线索和许可证。通过 contributes、manifest_version、minAppVersion、plugin.json 或 SKILL.md 识别 VS Code、Chrome、Obsidian 和 Claude Code。解析失败进 warnings，其他文件继续。
 
 默认不执行目标代码。只有可信用户显式提供 `--baseline` 和 test 或 bench 命令才执行一次，记录耗时、退出码、是否超时。子进程统一走 `run_process`，UTF-8 输入输出，Windows 超时杀进程树，其他系统终止进程组。离线和预演禁用基线。
 

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from .budget import BudgetController, BudgetExceeded
 from .common import ID_RE, check_path, config, digest, read, resolve_role, save, write_lock
+from .dependencies import dependency_delta, description, is_manifest, limited_rows
 from .pipeline import Pipeline, RunOptions, new_run, now
 from .privacy import Sanitizer, redact, safe_data, valid_url
 from .records import extract_resume_options, list_runs, optional, patrol_state_name, record_root, report_is_ready
@@ -166,19 +167,13 @@ def _fetch(search, row, source):
     return {}
 
 
-def _manifest(path):
-    return bool(re.fullmatch(r"requirements.*\.txt|pyproject\.toml|package(?:-lock)?\.json|"
-                             r"cargo\.toml|go\.(?:mod|sum)|.*\.lock|pnpm-lock\.yaml|manifest\.json|"
-                             r"plugin\.json|\.python-version|\.nvmrc", Path(path).name.lower()))
-
-
 def _diff(state, p):
     old, new = state["baseline_file_hashes"], p["file_hashes"]
     added, deleted = sorted(new.keys() - old.keys()), sorted(old.keys() - new.keys())
     modified = sorted(k for k in new.keys() & old.keys() if old[k] != new[k])
     deps = state["baseline_dependencies_digest"] != digest(p["dependencies"])
     return dict(head_changed=state["baseline_head"] != p["git"]["head"], added=added, modified=modified,
-                deleted=deleted, deps_changed=deps or any(map(_manifest, added + modified + deleted)))
+                deleted=deleted, deps_changed=deps or any(map(is_manifest, added + modified + deleted)))
 
 
 def _open(candidate):
@@ -190,12 +185,12 @@ def _change(key, uid, kind, value, ref=None, **extra):
                 fingerprint=digest([key, uid, kind, value]), ref=ref, **extra)
 
 
-def _affected(candidates, state, p, manifests, source):
+def _affected(candidates, packages, manifests, source):
     """优先用包名、引用及所在子目录缩小范围，无法定位时保守复核。"""
-    old, new = state.get("baseline_dependencies", []), p["dependencies"]
-    changed = [d for d in old + new if d not in old or d not in new]
-    packages = {match[0].casefold().replace("-", "_") for d in changed
-                if (match := re.match(r"[@\w./-]+", d["spec"]))}
+    # 大规模更新时直接保守复核，避免对每个候选反复搜索数千个包名。
+    if len(packages) > 128 or any(len(name) > 256 for name in packages):
+        return {key for key, c in candidates.items() if _open(c)}
+    match = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(packages))) + r")(?!\w)") if packages else None
     direct, nearby = set(), set()
     for key, c in candidates.items():
         if not _open(c):
@@ -207,8 +202,7 @@ def _affected(candidates, state, p, manifests, source):
                          *(source.get(path, "") for path in paths),
                          *(str(ref.get("package_name") or ref.get("name")) for ref in c.get("card", {}).get("refs", []))])
         text = text.casefold().replace("-", "_")
-        if paths.intersection(manifests) or any(re.search(r"(?<!\w)" + re.escape(pkg) + r"(?!\w)", text)
-                                                for pkg in packages):
+        if paths.intersection(manifests) or (match and match.search(text)):
             direct.add(key)
     return direct or nearby or {key for key, c in candidates.items() if _open(c)}
 
@@ -231,7 +225,7 @@ def _incremental(pipe, state, p, source, delta):
             c["lifecycle_status"] = "fixed"
         elif not all(path in source for path in paths):
             c["lifecycle_status"] = "stale"
-    code = {k: v for k, v in source.items() if k in changed and not _manifest(k)
+    code = {k: v for k, v in source.items() if k in changed and not is_manifest(k)
             and Path(k).suffix[1:].lower() in LANG and Path(k).suffix.lower() not in
             (".md", ".json", ".yaml", ".yml", ".toml")}
     if code:
@@ -263,11 +257,15 @@ def _incremental(pipe, state, p, source, delta):
                 changes.append(_change(key, "local", "evidence_changed" if old else "new_candidate",
                                        obj["evidence_hash"]))
     if delta["deps_changed"]:
-        manifests = {k: p["file_hashes"].get(k) for k in changed if _manifest(k)}
+        manifests = {k: p["file_hashes"].get(k) for k in changed if is_manifest(k)}
+        details, packages = dependency_delta(state, p, manifests)
+        delta["dependency_delta"] = details
         value = digest([p["dependencies"], manifests])
-        for key in sorted(_affected(candidates, state, p, manifests, source)):
+        manifest_hash = digest(manifests)
+        paths = sorted(manifests)
+        for key in sorted(_affected(candidates, packages, manifests, source)):
             changes.append(_change(key, "local", "dependency_changed", value,
-                                   manifests=sorted(manifests), dependencies=p["dependencies"]))
+                                   manifests=paths, manifest_hash=manifest_hash, dependency_delta=details))
     return changes
 
 
@@ -354,7 +352,7 @@ def _broad(search, state, p):
 def _defer(row):
     # 仅存变化与已完成的评审。编号、命令、候选和参考卡片均由补发当轮重建。
     fields = ("candidate_key", "ref_uid", "change_type", "key_new_value", "fingerprint",
-              "previous_version", "previous_license", "readme_changed", "manifests", "dependencies",
+              "previous_version", "previous_license", "readme_changed", "manifests", "manifest_hash", "dependency_delta",
               "decision", "summary", *QUESTIONS)
     saved = {key: row[key] for key in fields if key in row}
     if row["change_type"] == "new_reference":
@@ -362,7 +360,7 @@ def _defer(row):
     return saved
 
 
-def _due_alerts(state, refreshed, changes):
+def _due_alerts(state, refreshed, changes, profile):
     """先补发仍有效的旧提醒，已撤回、已解决或已被新证据替代的不再打扰用户。"""
     current = {(c["candidate_key"], c["ref_uid"], c["change_type"]): c["fingerprint"] for c in changes}
     for saved in state.get("pending_alerts", []):
@@ -378,6 +376,13 @@ def _due_alerts(state, refreshed, changes):
         if uid == "local":
             if kind in ("new_candidate", "evidence_changed") and state["candidates"][key]["evidence_hash"] != value:
                 continue
+            if kind == "dependency_changed":
+                # 当前选中的候选可能已经不同，仍需核对旧提醒对应的原文件。
+                paths = saved.get("manifests", [])
+                expected = saved.get("manifest_hash") or digest({p: state["baseline_file_hashes"].get(p) for p in paths})
+                if digest({p: profile["file_hashes"].get(p) for p in paths}) != expected:
+                    continue
+                saved = _defer(saved)  # 旧版提醒可能仍带有未经裁剪的依赖清单。
             yield dict(saved, ref=None)
             continue
         ref = refreshed.get(uid) or saved.get("ref")
@@ -431,7 +436,20 @@ def _judge(pipe, pending, doc, checkpoint):
         role_name, role_cfg = resolve_role(pipe.cfg, "patrol_judge")
         key = digest([batch, role_name, role_cfg, pipe.args.offline, pipe.args.dry_run])
         if key not in answered:
-            response = pipe.model("patrol_judge", dict(changes=batch))
+            # 同一批的依赖变化只发一份，已判定的补发项不会进入本批。
+            payload = dict(changes=[])
+            for change in batch:
+                row = change.copy()
+                if row.get("change_type") == "dependency_changed":
+                    details = row.pop("dependency_delta")
+                    manifests = row.pop("manifests")
+                    row.pop("manifest_hash", None)
+                    if "dependency_delta" not in payload:
+                        paths = limited_rows(manifests, 24, 3000)
+                        payload.update(dependency_delta=details, manifests=paths,
+                                       manifests_omitted=len(manifests) - len(paths))
+                payload["changes"].append(row)
+            response = pipe.model("patrol_judge", payload)
             rows = response.get("decisions", response.get("changes", []))
             enabled = (not pipe.args.dry_run and role_name != "none"
                        and (not pipe.args.offline or role_name == "fake"))
@@ -467,12 +485,18 @@ def _render(doc):
     lines.extend(["", "## 变化记录"])
     for c in doc["changes"]:
         decision = "已驳回" if c["dismissed"] else c["decision"]
-        lines.append(f"- {c['id']} · {decision} · {text(c['change_type'])} · {text(c['key_new_value'])} · {text(c['summary'])}")
+        value = c["key_new_value"]
+        if c["change_type"] == "dependency_changed":
+            value = "、".join(c.get("manifests", [])) or "依赖清单"
+        lines.append(f"- {c['id']} · {decision} · {text(c['change_type'])} · {text(value)} · {text(c['summary'])}")
+        if c.get("dependency_delta") and c["dependency_delta"] != doc["project_changes"].get("dependency_delta"):
+            lines.extend("  - " + text(s) for s in description(c["dependency_delta"]))
         if c["change_type"] == "license_changed":
             lines.append("  " + text(c["ref"].get("license_risk")))
     delta = doc["project_changes"]
     lines.extend(["", "## 项目侧变化", "HEAD 变化　" + ("是" if delta["head_changed"] else "否"),
-                  "依赖变化　" + ("是" if delta["deps_changed"] else "否")])
+                  "依赖或配置文件变化　" + ("是" if delta["deps_changed"] else "否")])
+    lines.extend("- " + text(s) for s in description(delta.get("dependency_delta")))
     for k, label in (("added", "新增"), ("modified", "修改"), ("deleted", "删除")):
         lines.append(f"- {label} {len(delta[k])} 项　" + "、".join(map(text, delta[k])))
     if doc.get("readme_signals"):
@@ -523,6 +547,13 @@ def _initial(pipe, prior, checkpoint):
     return _seed(folder, prior)
 
 
+def _baseline_fields(profile):
+    return dict(baseline_head=profile["git"]["head"], baseline_file_hashes=profile["file_hashes"],
+                baseline_dependencies_digest=digest(profile["dependencies"]),
+                baseline_dependencies=profile["dependencies"], baseline_locks=profile.get("locked_dependencies", {}),
+                baseline_unparsed=profile.get("unparsed_manifests", []))
+
+
 def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
     state = optional(path) or {}
     base = Path(state.get("baseline_run") or ".")
@@ -541,9 +572,7 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
         for uid, row in fresh["tracked_refs"].items():
             if uid in state["tracked_refs"]:
                 fresh["tracked_refs"][uid] = dict(state["tracked_refs"][uid], candidate_keys=row["candidate_keys"])
-        fresh.update(baseline_head=snapshot["git"]["head"], baseline_file_hashes=snapshot["file_hashes"],
-                     baseline_dependencies_digest=digest(snapshot["dependencies"]),
-                     baseline_dependencies=snapshot["dependencies"], last_wide_search=state.get("last_wide_search"))
+        fresh.update(_baseline_fields(snapshot), last_wide_search=state.get("last_wide_search"))
         state = fresh
     else:
         state["known_urls"] = set(state["known_urls"])
@@ -569,7 +598,7 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
         finally:
             save(pipe.folder / "queries.json", queries=safe_data(search.queries))
     # 旧提醒先占用编号，待判定的新变化从下一个编号开始，续跑时也不能串号。
-    due = [] if initial else list(_due_alerts(state, refreshed, changes))
+    due = [] if initial else list(_due_alerts(state, refreshed, changes, p))
     prepared = _prepare(pipe, state, [*due, *changes], refreshed, p)
     deferred = {c["fingerprint"] for c in due}
     doc["changes"].extend(c for c in prepared if c["fingerprint"] in deferred)
@@ -597,6 +626,8 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
         doc["summary"] = f"本次新增 {len(pending)} 条变化，提醒 {len(doc['pushed'])} 条。"
         if doc["pending_count"]:
             doc["summary"] += f"还有 {doc['pending_count']} 条待提醒，下次巡逻优先处理。"
+    elif doc["project_changes"].get("dependency_delta"):
+        doc["summary"] = "依赖或配置文件有变化，本轮没有新的评审建议。"
     else:
         doc["summary"] = "本次巡逻未发现新的实质变化。"
     if checkpoint.get("answered"):
@@ -604,9 +635,7 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
         save(pipe.folder / "patrol_checkpoint.json", **checkpoint)
     if pipe.args.dry_run:
         doc.update(summary="仅预演，未推进巡逻基线。", pushed=[])
-    state.update(baseline_run=str(pipe.folder), baseline_head=p["git"]["head"],
-                 baseline_file_hashes=p["file_hashes"], baseline_dependencies_digest=digest(p["dependencies"]),
-                 baseline_dependencies=p["dependencies"], known_urls=sorted(state["known_urls"]),
+    state.update(_baseline_fields(p), baseline_run=str(pipe.folder), known_urls=sorted(state["known_urls"]),
                  last_tracked=timestamp, target=str(pipe.root))
     if initial or wide:
         state["last_wide_search"] = timestamp

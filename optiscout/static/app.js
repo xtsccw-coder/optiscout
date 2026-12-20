@@ -52,6 +52,17 @@
       patrol_actions_note: "本次为巡逻运行，请前往「巡逻变化」标签查看变化详情与行动命令。", patrol_go_tab: "前往巡逻变化",
       plan_cmd_label: "定方案", dismiss_cmd_label: "驳回变化",
       change_types: { new_version: "新版本", new_release: "新版本", stdlib_feature: "标准库新特性", archived: "仓库归档", license_changed: "许可证变更", stale_maintenance: "长期未维护", new_reference: "新发现参考", evidence_changed: "本地证据变化", new_candidate: "新增候选", dependency_changed: "依赖变化" },
+      dependency_delta: (d) => {
+        const p = [];
+        if (d.updated) p.push(`变更 ${d.updated}`);
+        if (d.added) p.push(`新增 ${d.added}`);
+        if (d.removed) p.push(`移除 ${d.removed}`);
+        if (d.uncompared_locks) p.push(`锁文件待核实 ${d.uncompared_locks}`);
+        if (d.uncompared_manifests) p.push(`清单待核实 ${d.uncompared_manifests}`);
+        return p.length ? `依赖记录：${p.join("，")}` : "文件已变更，未识别出具体版本变化";
+      },
+      dependency_more: (n) => `另有 ${n} 项未展开，请对照原始清单。`,
+      dependency_lock: "锁定版本",
       plan_title: "方案与白名单审批", plan_empty_title: "当前运行还没有生成改进方案",
       plan_empty_body: "在「行动清单」或「巡逻变化」卡片中复制 `optiscout plan` 命令生成自包含任务书后，审批状态会自动展示在这里。",
       plan_stale: "任务书已修改，请重新审查后再批准。",
@@ -180,6 +191,17 @@
       patrol_actions_note: "This is a patrol run. Open the Patrol tab to inspect detected changes and commands.", patrol_go_tab: "Open Patrol Tab",
       plan_cmd_label: "Create Plan", dismiss_cmd_label: "Dismiss",
       change_types: { new_version: "New Version", new_release: "New Release", stdlib_feature: "Stdlib Feature", archived: "Archived", license_changed: "License Changed", stale_maintenance: "Stale Upkeep", new_reference: "New Reference", evidence_changed: "Evidence Changed", new_candidate: "New Candidate", dependency_changed: "Dependency Changed" },
+      dependency_delta: (d) => {
+        const p = [];
+        if (d.updated) p.push(`updated ${d.updated}`);
+        if (d.added) p.push(`added ${d.added}`);
+        if (d.removed) p.push(`removed ${d.removed}`);
+        if (d.uncompared_locks) p.push(`lockfiles to verify ${d.uncompared_locks}`);
+        if (d.uncompared_manifests) p.push(`manifests to verify ${d.uncompared_manifests}`);
+        return p.length ? `Dependency records: ${p.join(", ")}` : "Files changed. No specific version changes identified.";
+      },
+      dependency_more: (n) => `${n} more omitted. Check the original manifests.`,
+      dependency_lock: "Locked version",
       plan_title: "Plans & Whitelist Approval", plan_empty_title: "No Plans Generated Yet",
       plan_empty_body: "Copy an `optiscout plan` command from Actions or Patrol cards to generate a self-contained brief; approval status will appear here.",
       plan_stale: "The plan has changed. Review it again before approving.",
@@ -751,6 +773,24 @@
     return `<div class="sec-title"><h2>${esc(T("comp_title"))}</h2></div>` + compHtml + gapHtml;
   }
 
+  function renderDependencies(delta) {
+    if (!delta || !Array.isArray(delta.items)) return "";
+    const rows = delta.items.filter((d) => d && typeof d === "object");
+    const title = esc(T("dependency_delta", delta));
+    if (!rows.length && !delta.omitted) return `<p class="muted">${title}</p>`;
+    return `<details class="dep-delta"${rows.length <= 5 ? " open" : ""}>
+      <summary>${title}</summary>
+      ${rows.map((d) => {
+        const group = d.group === "lock" ? T("dependency_lock") : d.group;
+        return `<div class="dep-row">
+          <span class="muted">${esc(d.file)}${group ? " · " + esc(group) : ""}</span>
+          <code>${esc(d.before || "—")}</code><span class="muted">→</span><code>${esc(d.after || "—")}</code>
+        </div>`;
+      }).join("")}
+      ${delta.omitted ? `<p class="muted">${esc(T("dependency_more", delta.omitted))}</p>` : ""}
+    </details>`;
+  }
+
   function renderPatrolTab(v) {
     const p = v.patrol || {};
     const pState = p.patrol_state || (p.available ? (p.incomplete ? "incomplete" : "done") : "none");
@@ -783,7 +823,8 @@
       const allowCmds = pState === "done" && canRunActions(v) && !v.dry;
       return `<div class="sec-title"><h2>${esc(title)}</h2><small>${rows.length} 条</small></div><div class="action-list">${rows.map((c) => {
         const typeLbl = TM("change_types", c.change_type) || c.change_type || c.decision;
-        const deltaChip = c.change_type === "new_version" && c.previous_version && c.key_new_value
+        const deltaChip = c.change_type === "dependency_changed" ? ""
+          : c.change_type === "new_version" && c.previous_version && c.key_new_value
           ? `${c.previous_version} → ${c.key_new_value}`
           : c.change_type === "license_changed" && c.previous_license && c.key_new_value
             ? `${c.previous_license} → ${c.key_new_value}`
@@ -801,6 +842,7 @@
           <div class="tri-box q-gain"><div class="k">${esc(T("q_gain"))}</div><div class="v">${esc(c.expected_gain || "—")}</div></div>
           <div class="tri-box q-cost"><div class="k">${esc(T("q_cost"))}</div><div class="v">${esc(c.cost || "—")}</div></div>
         </div>` : ""}
+        ${c.change_type === "dependency_changed" ? renderDependencies(c.dependency_delta) : ""}
         ${c.ref ? `<div class="refs-strip">${renderRefPill(c.ref)}</div>` : ""}
         ${allowCmds && c.next_cmd ? cmdRow(c.next_cmd, T("plan_cmd_label"), { primary: c.decision === "act" }) : ""}
         ${allowCmds && c.dismiss_cmd && !c.dismissed ? cmdRow(c.dismiss_cmd, T("dismiss_cmd_label")) : ""}
@@ -822,7 +864,7 @@
     const delN = pc.deleted_count ?? (pc.deleted || []).length;
     const pcParts = [];
     if (pc.head_changed) pcParts.push('<span class="chip info">HEAD 已更新</span>');
-    if (pc.deps_changed) pcParts.push('<span class="chip warn">依赖已变更</span>');
+    if (pc.deps_changed) pcParts.push('<span class="chip warn">' + (lang === "en" ? "Dependency or config files changed" : "依赖或配置文件有变化") + '</span>');
     if (addedN) pcParts.push(`<span class="chip ok" title="${esc((pc.added || []).join("、"))}">新增 ${esc(addedN)}</span>`);
     if (modN) pcParts.push(`<span class="chip info" title="${esc((pc.modified || []).join("、"))}">修改 ${esc(modN)}</span>`);
     if (delN) pcParts.push(`<span class="chip bad" title="${esc((pc.deleted || []).join("、"))}">删除 ${esc(delN)}</span>`);
@@ -849,7 +891,7 @@
     } else {
       body = `<p class="muted" style="margin-top:12px">${esc(p.summary || T("patrol_done_empty"))}</p>`;
     }
-    return banners.join("") + meta + pcHtml + body + readmeNote;
+    return banners.join("") + meta + pcHtml + renderDependencies(pc.dependency_delta) + body + readmeNote;
   }
 
   function isScopeDir(entry) {

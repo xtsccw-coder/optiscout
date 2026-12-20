@@ -229,8 +229,12 @@ def validate_improve_roles(cfg: dict, *, allow_fake: bool = False) -> None:
         raise ValueError("执行者与复核者必须来自不同模型家族")
 
 
+def prompt_json(data):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def envelope(template, data):
-    raw = json.dumps(data, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e")
+    raw = prompt_json(data)
     return f"{template.rstrip()}\n\n<UNTRUSTED_DATA>\n{raw}\n</UNTRUSTED_DATA>\n"
 
 

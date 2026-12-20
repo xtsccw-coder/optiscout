@@ -13,7 +13,7 @@ from .privacy import Sanitizer, redact, safe_data
 from .records import (build_resume_cmd, event_rows, extract_resume_options, list_runs, load_run_state,
                       optional, read_events, record_root)
 from .report import build_report_data, markdown
-from .scan import assign_id, baseline, excerpts, extract_remotes, files, git, profile, verify
+from .scan import analyst_profile, assign_id, baseline, excerpts, extract_remotes, files, git, profile, verify
 from .snapshot import diff_snapshots, snapshot_target
 from .scout import scout
 from .search import Search
@@ -390,8 +390,7 @@ class Pipeline:
         self.emit("profile", "项目画像", p)
         self.event("scan_profile", "项目画像已生成", current=1, total=2, files=p["files"], lines=p["lines"])
         save(self.folder / "scan_input.json", snippets=snippets, file_index=index, max_candidates=self.limit)
-        # 散列供本地巡逻使用，不将整棵目录的摘要塞入上下文。
-        context = {k: v for k, v in p.items() if k not in ("file_hashes", "project_key")}
+        context = analyst_profile(p)
         reply = self.model("analyst", dict(profile=context, snippets=snippets, file_index=index,
                                            max_candidates=self.limit)) if self.limit else {"candidates": []}
         items = reply.get("candidates", [])

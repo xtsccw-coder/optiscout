@@ -162,6 +162,35 @@ class Frontend1Tests(ImproveCase):
         self.assertNotIn("条建议待提醒", _render_in_node(view, tab="patrol")["view"])
 
     @unittest.skipUnless(shutil.which("node"), "需要本机 node 校验面板")
+    def test_dependency_delta_is_visible_in_patrol_card(self):
+        view = run_view(self.cfg, self.folder)
+        view["patrol"].update(
+            available=True, patrol_state="done", incomplete=False,
+            changes=[dict(id="P01", decision="act", change_type="dependency_changed",
+                          title="依赖发生变化", summary="锁定版本发生变化",
+                          dependency_delta=dict(updated=1, added=0, removed=0, items=[
+                              dict(file="package-lock.json", before="a 1.0.0", after="a 2.0.0")
+                          ]), next_cmd="optiscout plan x", dismiss_cmd="optiscout dismiss x")],
+        )
+        rendered = _render_in_node(view, tab="patrol")
+        self.assertIn("依赖记录：变更 1", rendered["view"])
+        self.assertIn("package-lock.json", rendered["view"])
+        self.assertIn("a 1.0.0", rendered["view"])
+        self.assertIn("a 2.0.0", rendered["view"])
+        delta = view["patrol"]["changes"][0]["dependency_delta"]
+        delta.update(omitted=7, uncompared_locks=2)
+        delta["items"][0].update(group="lock", file="<script>alert(1)</script>")
+        view["patrol"].update(changes=[], project_changes=dict(deps_changed=True, dependency_delta=delta))
+        html = _render_in_node(view, tab="patrol", lang="en")["view"]
+        self.assertIn("lockfiles to verify 2", html)
+        self.assertIn("Locked version", html)
+        self.assertIn("7 more omitted", html)
+        self.assertNotIn("<script>alert", html)
+        self.assertIn("&lt;script&gt;", html)
+        delta["items"] = "damaged"
+        self.assertNotIn("dep-row", _render_in_node(view, tab="patrol")["view"])
+
+    @unittest.skipUnless(shutil.which("node"), "需要本机 node 校验面板")
     def test_missing_comparison_is_visible_before_approval(self):
         self.create(approve=False, comparison_reason="依赖全局缓存")
         html = _render_in_node(run_view(self.cfg, self.folder))["view"]

@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from optiscout.common import digest, read, save
 from optiscout.patrol import dismiss_change, run_patrol
 from optiscout.pipeline import Pipeline
 from optiscout.records import build_resume_cmd, read_events
+from optiscout.webui import run_view
 from test_batch2 import BatchCase
 
 
@@ -24,6 +26,82 @@ class PatrolTests(BatchCase):
         self.assertTrue(result["ok"], result["error"])
         self.path = self.root / "_projects" / result["project_key"] / "patrol_state.simulated.offline.json"
         return result
+
+    def test_large_manifest_changes_are_sent_once_per_batch_and_deferred(self):
+        deps = "".join(f"example-package-{i:04d}==1.0.0\n" for i in range(1999))
+        self.put("project/requirements.txt", deps + "new-lib==1.0\n")
+        self.cfg["judge_batch_size"] = 8
+        initial = self.patrol()
+        self.assertEqual(len(read(self.path)["baseline_dependencies"]), 2000)
+        self.assertLess(initial["budget"]["input_chars_used"], 100000)
+        self.put("project/requirements.txt", deps + "new-lib==2.0\n")
+        before = self.path.read_bytes()
+        paused = run_patrol(self.options, self.cfg, max_input_chars=50)
+        self.assertEqual(paused["status"], "partial")
+        self.assertEqual(before, self.path.read_bytes())
+        result = run_patrol(replace(self.options, run_dir=paused["run_dir"]), self.cfg)
+        self.assertTrue(result["ok"], result["error"])
+        self.assertEqual(len(result["changes"]), 4)
+        self.assertLess(result["budget"]["input_chars_used"], 20000)
+        self.assertEqual(result["budget"]["calls_used"], 1)
+        prompt = next((Path(result["run_dir"]) / "calls").glob("*patrol_judge.prompt.md")).read_text("utf8")
+        self.assertEqual(prompt.count("new-lib==2.0"), 1)
+        self.assertNotIn("example-package-", prompt)
+        self.assertNotIn("example-package-", json.dumps(result["changes"]))
+        delta = result["project_changes"]["dependency_delta"]
+        self.assertEqual(delta["updated"], 1)
+        self.assertEqual(delta["items"][0]["before"], "new-lib==1.0")
+        self.assertIn("new-lib==1.0 → new-lib==2.0", Path(result["report_path"]).read_text("utf8"))
+        self.assertEqual(result["pending_count"], 1)
+        later = self.patrol(max_calls=0)
+        self.assertEqual(later["pushed"][0]["dependency_delta"], delta)
+        self.assertNotIn("dependency_delta", later["project_changes"])
+        self.assertEqual(self.patrol(max_calls=0)["changes"], [])
+
+    def test_lock_only_change_is_visible_without_an_open_candidate(self):
+        self.options = replace(self.options, max_candidates=0)
+        self.cfg["max_feature_gaps"] = 0
+        lock = self.put("project/uv.lock", '[[package]]\nname="a"\nversion="1.0"\n')
+        self.patrol()
+        lock.write_text('[[package]]\nname="a"\nversion="1.1"\n', "utf8")
+        result = self.patrol(max_calls=0)
+        self.assertFalse(result["changes"])
+        self.assertIn("依赖", result["summary"])
+        view = run_view(self.cfg, Path(result["run_dir"]))
+        details = view["patrol"]["project_changes"]["dependency_delta"]
+        self.assertEqual(details["items"], [dict(file="uv.lock", group="lock", before="a 1.0", after="a 1.1")])
+        self.assertIn("a 1.0 → a 1.1", Path(result["report_path"]).read_text("utf8"))
+
+    def test_lockfile_followup_rejects_obsolete_pending_changes(self):
+        self.cfg["patrol"]["max_push"] = 0
+        lock = self.put("project/package-lock.json", '{"packages":{"node_modules/other":{"version":"1.0.0"}}}')
+        self.patrol()
+        lock.write_text('{"packages":{"node_modules/other":{"version":"2.0.0"}}}', "utf8")
+        first = self.patrol()
+        self.assertEqual(first["pending_count"], 4)
+        self.cfg["patrol"]["max_push"] = 5
+        lock.write_text('{"packages":{"node_modules/other":{"version":"2.0.0"},'
+                        '"node_modules/tenacity":{"version":"1.0.0"}}}', "utf8")
+        current = self.patrol()
+        self.assertEqual([c["candidate_id"] for c in current["pushed"]], ["C03"])
+        self.assertEqual(current["pushed"][0]["dependency_delta"]["added"], 1)
+        self.assertEqual(current["pending_count"], 0)
+
+    def test_broken_manifest_and_lock_recovery_never_fabricate_changes(self):
+        manifest = self.put("project/package.json", '{"dependencies":{"a":"^1","b":"2"}}')
+        lock = self.put("project/Cargo.lock", '[[package]]\nname="demo"\nversion="1.0"\n')
+        self.patrol()
+        for package, cargo in [('{"dependencies":{"a":"1"},"devDependencies":false}', '[[package]'),
+                               ('{"dependencies":{"a":"^2"}}', '[[package]]\nname="demo"\nversion="2.0"\n')]:
+            manifest.write_text(package, "utf8")
+            lock.write_text(cargo, "utf8")
+            delta = self.patrol()["project_changes"]["dependency_delta"]
+            self.assertEqual((delta["uncompared_manifests"], delta["uncompared_locks"]), (1, 1))
+            self.assertEqual(delta["items"], [])
+        lock.write_text('[[package]]\nname="demo"\nversion="3.0"\n', "utf8")
+        delta = self.patrol()["project_changes"]["dependency_delta"]
+        self.assertEqual(delta["items"][0]["before"], "demo 2.0")
+        self.assertEqual(delta["items"][0]["after"], "demo 3.0")
 
     def test_patrol_initial_baseline_no_push(self):
         result = self.patrol()

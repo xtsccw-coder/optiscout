@@ -10,6 +10,7 @@ from .autoconfig import ensure_local_config, find_gh
 from .backends import AccountIssue, Backend
 from . import differential
 from .common import ID_RE, ROOT, check_path, config
+from .dependencies import description as dependency_description
 from .improve import adopt, discard, improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
 from .plan import (_folder, _load, _state, _validate, approve_plan, measurement_issues, plan,
@@ -672,6 +673,8 @@ def main(argv=None):
                 raise RuntimeError(error["message"])
             if not machine:
                 print(data["summary"], data["report_path"])
+                for line in dependency_description(data["project_changes"].get("dependency_delta"), limit=3):
+                    print("  " + re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", line))
                 for row in data["pushed"]:
                     print(row["id"], row["summary"], row["next_cmd"])
         elif command == "plan":

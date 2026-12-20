@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import differential
 from .common import ID_RE, ROOT, VERSION, check_path, read as strict_read
+from .dependencies import MAX_DETAILS
 from .plan import _check_baseline, _check_evidence, _path as _plan_path, _source as _plan_source, _validate as _plan_validate
 from .records import improvement_paths, looks_like_path, patrol_state_name, record_root, run_mode_args
 from .privacy import redact, safe_data, valid_url
@@ -284,6 +285,16 @@ def _build_patrol_cmd(state: dict, folder: Path, target: str) -> str:
     return " ".join(parts)
 
 
+def _dependency_view(raw):
+    if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+        return None
+    counts = ("added", "removed", "updated", "omitted", "uncompared_locks", "uncompared_manifests")
+    result = {k: raw[k] if type(raw.get(k)) is int and raw[k] >= 0 else 0 for k in counts}
+    result["items"] = [{k: v for k, v in row.items() if k in ("file", "group", "before", "after")
+                        and isinstance(v, str)} for row in raw["items"][:MAX_DETAILS] if isinstance(row, dict)]
+    return result
+
+
 def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict | None = None) -> dict:
     st = _obj(state)
     patrol_doc = _safe_json(folder / "patrol.json")
@@ -361,6 +372,7 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict 
         and patrol_doc.get("incomplete") is False
     )
     q_folder = _quote_arg(str(folder))
+    raw_pc = _obj((patrol_doc or {}).get("project_changes"))
     changes = []
     if patrol_doc and isinstance(patrol_doc.get("changes"), list):
         for row in patrol_doc["changes"]:
@@ -437,6 +449,10 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict 
                 "key_new_value": str(row.get("key_new_value") or ""),
                 "previous_version": str(row.get("previous_version") or ""),
                 "previous_license": str(row.get("previous_license") or ""),
+                "manifests": [str(x) for x in _arr(row.get("manifests"))[:24]],
+                # 同轮变化在项目区展示一次，之前积压的变化随卡片保留。
+                "dependency_delta": (_dependency_view(row.get("dependency_delta"))
+                                     if row.get("dependency_delta") != raw_pc.get("dependency_delta") else None),
                 "readme_changed": bool(row.get("readme_changed")),
                 "ref_uid": ref_uid,
                 "ref": ref,
@@ -445,13 +461,13 @@ def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict 
                 "next_cmd": next_cmd,
                 "dismiss_cmd": dismiss_cmd,
             })
-    raw_pc = _obj((patrol_doc or {}).get("project_changes"))
     raw_added = _arr(raw_pc.get("added"))
     raw_modified = _arr(raw_pc.get("modified"))
     raw_deleted = _arr(raw_pc.get("deleted"))
     project_changes = {
         "head_changed": bool(raw_pc.get("head_changed")),
         "deps_changed": bool(raw_pc.get("deps_changed")),
+        "dependency_delta": _dependency_view(raw_pc.get("dependency_delta")),
         "added": [str(x) for x in raw_added[:20]],
         "modified": [str(x) for x in raw_modified[:20]],
         "deleted": [str(x) for x in raw_deleted[:20]],

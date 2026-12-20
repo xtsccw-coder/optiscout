@@ -12,6 +12,7 @@ from collections import deque
 from pathlib import Path
 
 from .common import ID_RE, SENSITIVE_DIRS, check_path, digest
+from .dependencies import LOCK_NAMES, is_manifest, limited_rows, lock_packages
 from .privacy import detect_secret, normalize_remote, redact, safe_data
 from .winutil import run_process
 
@@ -182,7 +183,7 @@ def _local_paths(root, limit, exclude):
                 yield paths[name]
 
 
-def files(root, limit, exclude, hashes=None):
+def files(root, limit, exclude, hashes=None, skipped_manifests=None):
     repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
     # 父仓库可能忽略整个目标目录，此时只解释目标内部的忽略规则。
     if repo and git(root, "check-ignore", "--no-index", "."):
@@ -198,16 +199,17 @@ def files(root, limit, exclude, hashes=None):
                 or path.suffix.lower() in {".pem", ".key", ".pfx", ".p12"}):
             continue
         try:
-            if path.stat().st_size > limit:
-                continue
-            raw = path.read_bytes()
-            if b"\0" not in raw:
+            raw = path.read_bytes() if path.stat().st_size <= limit else None
+            if raw is not None and len(raw) <= limit and b"\0" not in raw:
                 text = raw.decode("utf-8-sig")
                 if hashes is not None:
                     hashes[rel] = hashlib.sha256(raw).hexdigest()
                 yield rel, text
+                continue
         except (OSError, UnicodeError):
-            continue
+            pass
+        if skipped_manifests is not None and is_manifest(rel):
+            skipped_manifests.append(rel)
 
 
 def parse_manifest(rel, text, p):
@@ -220,6 +222,8 @@ def parse_manifest(rel, text, p):
         elif isinstance(entries, dict):
             for key, spec in entries.items():
                 add(group, [f"{key} {spec}"])
+        elif entries is not None:
+            raise ValueError("依赖清单格式无效")
 
     def root_license(value):
         if "/" in rel:
@@ -276,6 +280,8 @@ def parse_manifest(rel, text, p):
         obj = json.loads(text)
         if name == "package.json":
             for group in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                if group in obj and not isinstance(obj[group], dict):
+                    raise ValueError("npm 依赖必须是对象")
                 add(group, obj.get(group))
             if "contributes" in obj:
                 p["plugins"].add("VS Code")
@@ -307,7 +313,8 @@ def profile(root, cfg, exclude=None):
              git=dict(head=head or None, dirty=bool(git(root, "status", "--porcelain",
                       "--ignore-submodules=all")) if repo else None, remotes=remotes))
     source = {}
-    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"]):
+    skipped = []
+    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped):
         name = Path(rel).name
         lang = LANG.get(Path(rel).suffix[1:].lower(), "其他")
         counts = p["languages"].setdefault(lang, dict(files=0, lines=0))
@@ -323,11 +330,20 @@ def profile(root, cfg, exclude=None):
         if (name.startswith("test_") and name.endswith(".py")
                 and not any(part.lower() in {"fixtures", "examples", "samples"} for part in Path(rel).parts[:-1])):
             p["tests"].add("python -m unittest discover -s tests")
+        previous = len(p["dependencies"])
         try:
-            parse_manifest(rel, text, dict(p, tests=set(), entries=[]) if nested else p)
-        except (ValueError, TypeError, AttributeError, KeyError):
+            if name.casefold() in LOCK_NAMES:
+                p.setdefault("locked_dependencies", {})[rel] = lock_packages(name, text)
+            else:
+                parse_manifest(rel, text, dict(p, tests=set(), entries=[]) if nested else p)
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            del p["dependencies"][previous:]
+            p.setdefault("unparsed_manifests", []).append(rel)
             p["warnings"].append(f"{rel} 无法完整解析")
         source[rel] = text
+    if skipped:
+        p.setdefault("unparsed_manifests", []).extend(skipped)
+        p["warnings"].append(f"{len(skipped)} 份依赖或配置文件超出扫描限制或无法读取，未作版本对照")
     declared_file = p.pop("license_file", None)
     if not p["license"] and isinstance(declared_file, str):
         # 只允许已扫描的相对路径，不额外打开清单指定的文件。
@@ -369,9 +385,21 @@ def _spread(paths, limit):
     return [paths[i * (len(paths) - 1) // (limit - 1)] for i in range(limit)]
 
 
+def analyst_profile(data):
+    """完整依赖和锁定版本留在本地，限制单份画像占用的模型输入。"""
+    local = {"file_hashes", "project_key", "locked_dependencies", "unparsed_manifests"}
+    context = {k: v for k, v in data.items() if k not in local}
+    deps = data["dependencies"]
+    sample = limited_rows(_spread(deps, 120), 120, 12000)
+    if len(sample) < len(deps):
+        context.update(dependencies=sample, dependencies_omitted=len(deps) - len(sample))
+    return context
+
+
 def excerpts(source, budget, *, entries=(), index=None):
     """按路径和正文字符共同计费。保持连续原文及原始行号，文件索引只供定位。"""
-    paths = sorted(k for k, body in source.items() if body and not detect_secret(k))
+    paths = sorted(k for k, body in source.items() if body and k.rpartition("/")[2].casefold() not in LOCK_NAMES
+                   and not detect_secret(k))
     code = [k for k in paths if Path(k).suffix[1:].lower() in LANG
             and Path(k).suffix.lower() not in (".md", ".json", ".toml", ".yaml", ".yml")]
     entry_set = set(entries)
