@@ -513,9 +513,8 @@ def _output(folder, doc):
 
 def _latest_full(pipe):
     key = pipe.state["project_key"]
-    runs = [Path(r["run_dir"]) for r in list_runs(pipe.cfg)
-            if r["project_key"] == key and r["kind"] == "run" and r["status"] == "done"
-            and r["simulated"] == pipe.state["simulated"]]
+    runs = [Path(r["run_dir"]) for r in list_runs(pipe.cfg, project=key, kind="run", status="done")
+            if r["project_key"] == key and r["simulated"] == pipe.state["simulated"]]
     for folder in sorted(runs, key=lambda f: (f / "state.json").stat().st_mtime_ns, reverse=True):
         if _complete(folder, key):
             saved = read(folder / "state.json")
@@ -739,9 +738,7 @@ def dismiss_change(change_id: str, reason: str = "", *, cfg: dict | None = None,
             raise ValueError("目标目录不存在")
         project_key = scan_project_key(root, extract_remotes(root))
     if not folder:
-        for entry in list_runs(cfg):
-            if entry["kind"] != "patrol" or entry["status"] != "done":
-                continue
+        for entry in list_runs(cfg, kind="patrol", status="done"):
             if project_key and project_key != entry["project_key"]:
                 continue
             path = Path(entry["run_dir"])

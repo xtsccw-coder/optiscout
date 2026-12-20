@@ -327,23 +327,51 @@ def find_plan_runs(cfg_or_root, pid: str) -> list[str]:
     return sorted(matches)
 
 
-def list_runs(cfg_or_root) -> list[dict]:
+def _run_document(path):
+    try:
+        if path.is_symlink() or path.is_junction() or not path.is_file():
+            return None
+        return optional(path)
+    except (OSError, RecursionError):
+        return None
+
+
+def list_runs(cfg_or_root, *, project=None, kind=None, status=None, limit=None) -> list[dict]:
+    """先按状态筛选、排序和截取，再读取入选的报告。指定目录只比较路径，不重扫项目。"""
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise ValueError("历史记录条数必须为正整数")
+    if project is not None and not str(project).strip():
+        raise ValueError("项目目录或项目键不能为空")
+    project = str(project) if project is not None else None
+    target = Path(project).expanduser().resolve() if project else None
     root = cfg_or_root["record_root"] if isinstance(cfg_or_root, dict) else cfg_or_root
     root = check_path(Path(expand(root)).resolve())
     if not root.is_dir():
         return []
-    result = []
+    records = []
     for folder in root.iterdir():
         if folder.name == "_projects" or folder.is_symlink() or folder.is_junction() or not folder.is_dir():
             continue
-        state = optional(folder / "state.json")
+        state = _run_document(folder / "state.json")
         if not state:
             continue
+        if (kind and state.get("kind") != kind) or (status and state.get("status") != status):
+            continue
+        if project and state.get("project_key") != project:
+            # target 在写入时已规范化，不解析记录里提供的外部路径。
+            if not isinstance(state.get("target"), str) or Path(state["target"]) != target:
+                continue
         summary = {k: state.get(k) for k in ("kind", "target", "project_key", "project_name", "created",
                    "updated", "finished", "status", "current_stage", "progress", "tamper_warning")}
-        ready = report_is_ready(state)
-        report = optional(folder / "report.json") if ready else None
-        result.append(dict(summary, run_id=folder.name, run_dir=str(folder),
-                           simulated=bool(state.get("simulated") or (report or {}).get("simulated")),
-                           has_report=bool(report), counts=(report or {}).get("counts", {})))
-    return sorted(result, key=lambda r: (r["created"] or "", r["run_id"]), reverse=True)
+        if not isinstance(summary["created"], str):
+            summary["created"] = ""
+        records.append(dict(summary, run_id=folder.name, run_dir=str(folder), dry=bool(state.get("dry")),
+                            simulated=bool(state.get("simulated")), has_report=report_is_ready(state)))
+    records.sort(key=lambda r: (r["created"], r["run_id"]), reverse=True)
+    selected = records[:limit]
+    for row in selected:
+        report = _run_document(Path(row["run_dir"]) / "report.json") if row["has_report"] else None
+        row["has_report"] = bool(report)
+        row["simulated"] |= bool((report or {}).get("simulated"))
+        row["counts"] = (report or {}).get("counts", {})
+    return selected

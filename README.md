@@ -8,7 +8,7 @@
 
 ## 安装和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.5 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.5/optiscout-0.1.5.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.6 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.6/optiscout-0.1.6.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -48,6 +48,7 @@ python -B -m optiscout report runs/sample --only C02
 
 | 命令 | 用法 |
 |---|---|
+| `history` | 列出最近 10 条本地记录及运行目录。可以按项目、类型、状态筛选 |
 | `doctor` | 检查可执行文件、必要脚本、agy 签名和本地代理地址。只读本机端口表，不请求模型或检查账号额度 |
 | `scan <目录>` | 读取项目画像，启用分析员时生成并核实候选 |
 | `scout <运行目录>` | 从已有画像和候选查找参考、对比竞品、形成卡片 |
@@ -69,6 +70,18 @@ python -B -m optiscout report runs/sample --only C02
 - `--only C01` 限定候选。`--max-candidates 5` 限制处理数量。项目级比较单独进行。
 - `--baseline --test "python -B -m unittest discover -s tests" --bench "python -B bench.py" --timeout 120` 在目标目录执行可信的基线命令。也可在配置的 `baseline` 中指定命令字符串或参数数组。仅提供命令不会自动执行。侦察阶段不会运行画像猜测的命令和模型提出的验证命令。
 - 独立调用 `scan`、`scout`、`report` 会重跑该阶段，成功的检索可复用缓存。目标内容变化后请重新 `scan` 或新建运行。`run` 续跑会先核对纳入扫描的文件和 Git 提交。内容变化时会保留旧记录并停止，请去掉 `--run-dir` 开始新一轮扫描。同一目录请勿同时启动两个流程。
+
+## 找回历史任务
+
+在源码目录中执行下列命令。第一条查看离线示例，第二条只列出上次没做完的巡逻，第三条把当前项目最近 5 条记录以 JSON 输出。
+
+~~~sh
+python -B -m optiscout history --config tests/fixtures/fake.json
+python -B -m optiscout history --kind patrol --status partial
+python -B -m optiscout history --project . --limit 5 --json
+~~~
+
+`history` 只读当前配置中 `record_root` 下的记录，不调用模型，不启动任务。若使用过单独的配置文件，请加上同样的 `--config`。放在记录根目录之外的自选运行目录不会自动列出。可按目录或项目键筛选，状态支持 `running`、`done`、`partial`、`failed`，类型支持 `run`、`patrol`、`probe`。状态来自最后一次写入的记录。模拟、预演、检测到改动的记录都有单独标记。
 
 ## 巡逻和审批
 

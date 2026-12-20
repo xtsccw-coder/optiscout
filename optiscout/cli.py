@@ -21,10 +21,10 @@ from .records import build_resume_cmd, extract_resume_options, find_plan_runs, l
 from .report import SEVERITY, VERDICT
 from .winutil import expand
 
-COMMANDS = ("doctor", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve",
+COMMANDS = ("doctor", "history", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve",
             "patrol", "dismiss", "approve", "reject", "adopt", "discard")
 VALUE_FLAGS = {"--config", "--run-dir", "--only", "--max-candidates", "--test", "--bench", "--timeout", "--port", "--run",
-               "--from-patrol", "--max-calls", "--max-input-chars", "--project"}
+               "--from-patrol", "--max-calls", "--max-input-chars", "--project", "--limit", "--status", "--kind"}
 STAGE_META = {"patrol": (1, 1, "巡逻"), "scan": (1, 3, "扫描项目"), "scout": (2, 3, "查找参考"), "report": (3, 3, "生成报告"), "probe": (1, 1, "试查参考")}
 ROLE_LABELS = {"planner": "方案员", "patrol_judge": "巡逻评审员", "analyst": "分析员", "scout": "侦察员", "compare": "竞品对比", "judge": "评审员", "web": "网页检索"}
 ROLE_LABELS.update(executor="执行者", reviewer="审查员")
@@ -90,6 +90,7 @@ def parser():
     subs = p.add_subparsers(dest="command", required=True, parser_class=Parser)
     descs = {
         "run": "一键侦察项目（可省略子命令，直接写 optiscout <目录>）",
+        "history": "查看本地运行记录（只读，默认最近 10 条）",
         "web": "打开本地网页面板（独立窗口，只读查看结论与进度）",
         "doctor": "检查本机模型工具与配置状态（不请求模型）",
         "init": "自动探测本机可用后端并生成 config.local.json（支持 --config 指定目标路径）",
@@ -108,6 +109,15 @@ def parser():
     }
     for cmd, desc in descs.items():
         sub = subs.add_parser(cmd, help=desc, description=desc)
+        if cmd == "history":
+            sub.add_argument("--config", default=argparse.SUPPRESS, help="读取指定配置中的记录根目录")
+            sub.add_argument("--json", dest="json_output", default=argparse.SUPPRESS, action="store_true",
+                             help="仅输出单个 JSON 对象")
+            sub.add_argument("--project", help="按项目目录或项目键筛选")
+            sub.add_argument("--kind", choices=("run", "patrol", "probe"), help="只看侦察、巡逻或试查")
+            sub.add_argument("--status", choices=("done", "partial", "failed", "running"), help="按运行状态筛选")
+            sub.add_argument("--limit", type=int, default=10, help="最多显示多少条，默认 10")
+            continue
         _add_options(sub, suppress=True, hide_advanced=False)
         if cmd in ("run", "scan", "scout", "report"):
             sub.add_argument("target", metavar="目标目录" if cmd in ("run", "scan") else "运行目录")
@@ -254,6 +264,37 @@ def doctor(cfg):
         ok, info = Backend(name, options).check()
         data[name] = dict(ok=ok, info=redact(info))
     return data
+
+
+def _history(cfg, args):
+    def clean(value):
+        if not isinstance(value, str):
+            return ""
+        return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", redact(value))
+
+    rows = list_runs(cfg, project=args.project, kind=args.kind, status=args.status, limit=args.limit)
+    result = []
+    for row in rows:
+        keys = ("run_id", "run_dir", "project_key", "project_name", "created", "status", "kind", "current_stage")
+        item = {key: clean(row.get(key)) for key in keys}
+        item.update(simulated=row["simulated"], dry=row["dry"], has_report=row["has_report"],
+                    tamper_warning=bool(row["tamper_warning"]))
+        result.append(item)
+    return dict(runs=result, count=len(result))
+
+
+def _print_history(data):
+    kinds = {"run": "侦察", "patrol": "巡逻", "probe": "试查"}
+    statuses = {"done": "已完成", "partial": "未完成", "failed": "失败", "running": "进行中"}
+    if not data["runs"]:
+        print("没有符合条件的本地记录。请确认筛选条件和 --config 指向的记录根目录。")
+    for row in data["runs"]:
+        labels = [kinds.get(row["kind"], "未知类型"), statuses.get(row["status"], "状态未知")]
+        for key, label in (("dry", "预演"), ("simulated", "模拟"), ("tamper_warning", "检测到改动")):
+            if row[key]:
+                labels.append(label)
+        print(row["created"].replace("T", " "), row["project_name"] or row["run_id"], " · ".join(labels))
+        print("  " + row["run_dir"])
 
 
 class ProgressPrinter:
@@ -646,7 +687,11 @@ def main(argv=None):
         if command in ("run", "scan", "scout", "patrol"):
             _maybe_auto_init(args, machine=machine)
         cfg = config(args.config)
-        if command == "doctor":
+        if command == "history":
+            output["data"] = _history(cfg, args)
+            if not machine:
+                _print_history(output["data"])
+        elif command == "doctor":
             output["data"] = doctor(cfg)
             if not machine:
                 print("仅检查本机文件、签名、配置和本地端口表，未请求模型或验证登录。")
