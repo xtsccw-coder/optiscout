@@ -127,7 +127,7 @@ class PatrolTests(BatchCase):
         result = self.patrol()
         self.assertTrue(result["is_initial_baseline"])
         self.assertEqual((result["changes"], result["pushed"]), ([], []))
-        self.assertIn("首次建基线不推送提醒", Path(result["report_path"]).read_text("utf8"))
+        self.assertIn("已记录当前版本，下次巡逻会列出变化。", Path(result["report_path"]).read_text("utf8"))
         self.assertTrue(read(self.path)["last_tracked"])
         self.assertTrue(read(self.path)["last_wide_search"])
         self.assertEqual(read(Path(result["run_dir"]) / "state.json")["kind"], "patrol")

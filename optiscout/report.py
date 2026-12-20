@@ -60,6 +60,11 @@ def reference_view(ref, target):
     return row
 
 
+def _replacement_source(ref):
+    return (ref.get("kind") in ("library", "stdlib", "repo")
+            and ref.get("status") == "verified" and ref.get("link_safe") is True)
+
+
 def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
     cards = {c["id"]: c for c in refs.get("cards", [])}
     rows, adopt, unverified, rejected = [], [], [], []
@@ -115,7 +120,7 @@ def build_report_data(profile, items, refs, queries, *, run_dir=None) -> dict:
             rejected.append(row)
         elif verdict == "replace_with_library":
             for r in sources:
-                if r.get("kind") in ("library", "stdlib", "repo") and r.get("status") == "verified":
+                if _replacement_source(r):
                     adopt.append(dict(r, id=cid, title=row["title"]))
     competitors = {}
     for peer in refs.get("competitors", []):
@@ -203,7 +208,7 @@ def attach_improvements(data, folder, *, rows=None):
         discard_title = row.get("discard_label") or (
             "清理工作树（不影响已合并代码）" if row.get("status") == "adopted" else "放弃并清理"
         )
-        for key, label in (("evidence_path", "证据"), ("resume_cmd", "续跑"), ("adopt_cmd", "确认采纳合并"),
+        for key, label in (("evidence_path", "证据"), ("resume_cmd", "续跑"), ("adopt_cmd", "采纳合并"),
                            ("discard_cmd", discard_title)):
             if row.get(key):
                 md += f"- {label}　" + _code_line(row[key]) + "\n"
@@ -222,20 +227,24 @@ def _code_line(cmd: str) -> str:
 def render(data, dep_count):
     profile = data["profile"]
     git = profile["git"] or {}
-    lines = ["# 优化侦察报告", ""]
+    lines = [f"# {text(profile.get('name') or '项目')} 检查报告", ""]
     if data["simulated"]:
-        lines += ["> 演示数据。模型或检索使用了假后端，不能当作真实调研结论。", ""]
-    lines += ["## 一句话结论", "", text(data["summary"]), "", "## 最值得做的 3 件事（Top 3）", ""]
+        lines += ["> 演示数据：本次运行使用模拟后端或离线样例，结论不能当作真实调研结果。", ""]
+    lines += [text(data["summary"]), "", "## 优先建议", ""]
     for idx, c in enumerate(data["top3"], 1):
-        badge = "【别自己写了，用现成库】" if c["verdict"] == "replace_with_library" else f"【{c['verdict_label']}】"
+        if c["verdict"] == "replace_with_library":
+            lib_ref = next((r["name"] for r in c.get("refs", []) if r.get("name") and _replacement_source(r)), "")
+            badge = f"【可用现成库替代：{text(lib_ref)}】" if lib_ref else "【可用现成库替代】"
+        else:
+            badge = f"【{c['verdict_label']}】"
         gpl = " · 【许可警示：GPL/AGPL 只借思路】" if c.get("has_gpl_warning") else ""
         lines += [
             f"### {idx}. {text(c['id'])} · {text(c['title'])} {badge}{gpl}",
             "",
             f"- 优先级：影响 {level_name(c['impact'].get('level'))} · 投入 {level_name(c['effort'])} · 风险 {level_name(c['risk'])}",
-            f"- **现在哪里不好**：{text(c['problem'])}",
-            f"- **换了能好多少**：{text(c['expected_gain'])}",
-            f"- **代价是什么**：{text(c['cost'])}",
+            f"- **问题**：{text(c['problem'])}",
+            f"- **预期收益**：{text(c['expected_gain'])}",
+            f"- **代价**：{text(c['cost'])}",
         ]
         if c["refs"]:
             lines.append("- **参考来源**：" + "、".join(link(r) for r in c["refs"]))
@@ -247,7 +256,7 @@ def render(data, dep_count):
         lines += ["暂无可直接推进的建议。", ""]
 
     adopt = [f"- {text(r['id'])} {text(r['title'])} → {link(r)}" for r in data["adopt_libraries"]]
-    lines += ["## 别自己写了，用现成库", "", *(adopt or ["暂无已核实的替代方案。"]), ""]
+    lines += ["## 可用现成库替代", "", *(adopt or ["暂无已核实的替代库。"]), ""]
 
     lines += ["## 候选总表", "", "按证据、影响、风险和投入排序。", "",
               "| 编号 | 类别 | 建议 | 影响 | 投入 | 风险 | 处理 |", "|---|---|---|---|---|---|---|"]
@@ -258,8 +267,8 @@ def render(data, dep_count):
                      level_name(c["impact"].get("level")), level_name(c["effort"]), level_name(c["risk"]), decision]) + " |")
         details += ["", f"### {text(c['id'])} · {text(c['title'])}", "",
                     "- 位置 " + text("、".join(map(str, c["locations"])) or "待确认"),
-                    "- 现在哪里不好 " + text(c["problem"]), "- 换了能好多少 " + text(c["expected_gain"]),
-                    "- 代价是什么 " + text(c["cost"]), "- 验证 " + text(c["verify"]),
+                    "- 问题 " + text(c["problem"]), "- 预期收益 " + text(c["expected_gain"]),
+                    "- 代价 " + text(c["cost"]), "- 验证 " + text(c["verify"]),
                     f"- {decision}。{text(c['reason'])}", "- 证据 " + text(str(c["evidence"] or "无")[:450])]
         if c.get("search_skipped_reason"):
             details.append("- 外部检索 " + text(c["search_skipped_reason"]))
@@ -275,7 +284,7 @@ def render(data, dep_count):
               "## 参考卡片", *(details or ["", "暂无卡片。"]), "", "</details>"]
 
     profile_lines = [
-        "## 项目画像", "",
+        "## 项目概况", "",
         f"**{text(profile['name'])}** · {profile['files'] or 0} 个文本文件 · {profile['lines'] or 0} 行 · "
         f"{dep_count} 项依赖 · 许可 {text(profile.get('license') or '未知')}",
         "", "语言分布（行） " + ("、".join(f"{text(k)} {v['lines']}" for k, v in (profile["languages"] or {}).items()) or "未知"),
@@ -291,14 +300,14 @@ def render(data, dep_count):
     for b in profile["baseline"]:
         profile_lines += ["", f"- {text(b['kind'])} 基线 " + ("通过" if b["ok"] else "超时" if b.get("timed_out") else "失败")
                           + f"，耗时 {b.get('seconds', '未知')} 秒"]
-    comp_lines = ["", "## 同类项目对比", ""]
+    comp_lines = ["", "## 同类项目", ""]
     for row in data["competitors"]:
         comp_lines.append(f"- {link(row)} · {text(row['description'])} · {text(row['difference'])}")
     if not data["competitors"]:
-        comp_lines.append("未取得已核实的竞品结果。")
-    lines += ["", "<details>", "<summary>展开项目画像与同类项目对比</summary>", "", *profile_lines, *comp_lines, "", "</details>"]
+        comp_lines.append("没有找到已核实的同类项目。")
+    lines += ["", "<details>", "<summary>展开项目概况与同类项目</summary>", "", *profile_lines, *comp_lines, "", "</details>"]
 
-    for heading, key in (("未核实", "unverified"), ("已驳回", "rejected")):
+    for heading, key in (("待核实", "unverified"), ("暂不处理", "rejected")):
         lines += ["", "## " + heading, ""]
         for row in data[key]:
             detail = "、".join(row.get("issues", [])) or row.get("reason") or "待确认"

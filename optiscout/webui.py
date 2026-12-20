@@ -1263,7 +1263,7 @@ def serve(cfg: dict, port: int = DEFAULT_PORT, open_mode: str = "window", initia
             open_window(url, profile)
         else:
             webbrowser.open(url)
-        _say(f"优化侦察面板已在运行：{url}")
+        _say(f"optiscout 面板已在运行：{url}")
         return 0
     bind_port = 0 if extra_run is not None else port
     try:
@@ -1273,7 +1273,7 @@ def serve(cfg: dict, port: int = DEFAULT_PORT, open_mode: str = "window", initia
     port = srv.server_address[1]
     url = panel_url(port, run_id)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    _say(f"优化侦察面板：{url}（只读；Ctrl+C 结束）")
+    _say(f"optiscout 面板：{url}（只读；Ctrl+C 结束）")
     try:
         if open_mode == "window":
             proc = open_window(url, profile)

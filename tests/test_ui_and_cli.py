@@ -172,9 +172,11 @@ class CliUsabilityTests(LocalCase):
         self.assertEqual(rc2, 0)
         self.assertIn("=== 一句话结论 ===", out2.getvalue())
         md_text = (run_dir / "report.md").read_text("utf-8")
-        self.assertIn("## 一句话结论", md_text)
-        self.assertIn("## 最值得做的 3 件事（Top 3）", md_text)
-        self.assertIn("【别自己写了，用现成库】", md_text)
+        self.assertIn("共扫描 project", md_text)
+        self.assertNotIn("## 一句话结论", md_text)
+        self.assertIn("## 优先建议", md_text)
+        self.assertIn("【可用现成库替代：functools.lru\\_cache】", md_text)
+        self.assertIn("## 可用现成库替代", md_text)
         self.assertIn("<details>", md_text)
         self.assertLess(md_text.index("C02"), md_text.index("C01"))
 
@@ -1093,6 +1095,7 @@ function makeEl(id = "") {
 }
 const els = Object.fromEntries(["projFilter","runs","runSel","head","stepper","banner","tabs","view","rail","toast","scrim","drawer","drawerHead","drawerTabs","drawerBody","conn","q"].map((k) => [k, makeEl(k)]));
 const listeners = {}, intervals = [];
+let failRead = false;
 const item = {
   id: "C02", title: "去重", category: "performance", category_label: "性能",
   verdict: "adapt_implementation", verdict_label: "借鉴实现", status: "verified",
@@ -1115,7 +1118,7 @@ vm.runInNewContext(code, {
   location: { hash: "#run=r1" }, history: { replaceState: () => {} },
   setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn, ms) => (intervals.push({ fn, ms }), intervals.length),
   fetch: async (url) => ({
-    ok: true, status: 200,
+    ok: !failRead, status: failRead ? 422 : 200,
     json: async () => url.startsWith("/api/runs")
       ? { runs: [{ id: "r1", project_key: "p", project_name: "demo", target: "T", created: "2026-12-17T05:00:00", status: cur.status, kind: "run", has_report: !!cur.report }], projects: [] }
       : cur,
@@ -1140,6 +1143,20 @@ vm.runInNewContext(code, {
   cur = { ...cur, stamp: "s5", status: "partial", tamper_warning: false, error: { message: "\u5c40\u90e8\u65e0\u53d8\u5316 / no changes" }, state: { status: "partial", incomplete: true } };
   await intervals[1].fn();
   if (els.banner.innerHTML.includes("\u65e0\u53d8\u5316") || els.banner.innerHTML.toLowerCase().includes("no changes")) throw new Error("partial banner leaked no-change text");
+  // 新记录尚未返回时不应保留旧记录的命令。损坏响应也必须撤下操作，恢复后可以重绘。
+  cur = { ...cur, stamp: "s6", status: "done", state: {status: "done"}, report: {items: [item], top3: [item]} };
+  await intervals[1].fn();
+  if (!els.view.innerHTML.includes('data-act="copy"')) throw new Error("missing recovered action");
+  listeners.click({ target: { closest: () => ({ dataset: { act: "select", id: "r2" } }) } });
+  if (els.view.innerHTML.includes('data-act="copy"')) throw new Error("previous run action during switch");
+  await new Promise((r) => setImmediate(r));
+  if (!els.view.innerHTML.includes('data-act="copy"')) throw new Error("new run did not load");
+  failRead = true;
+  await intervals[1].fn();
+  if (els.view.innerHTML.includes('data-act="copy"')) throw new Error("invalid run leaked action");
+  failRead = false;
+  await intervals[1].fn();
+  if (!els.view.innerHTML.includes('data-act="copy"')) throw new Error("recovery failed");
   console.log("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 """

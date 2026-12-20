@@ -8,7 +8,7 @@
 
 ## 安装和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.6 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.6/optiscout-0.1.6.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.7 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.7/optiscout-0.1.7.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -26,6 +26,8 @@ python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures
 ```sh
 python -B -m optiscout web --config tests/fixtures/fake.json --run runs/sample --browser
 ```
+
+在「建议」页点标题或「查看依据」，可以核对文件位置、代码和参考来源。按 Esc 回到列表。「方案」页列出改动范围、检查命令和审批状态。「概况」页提供语言统计、许可风险和原始记录。面板只读，复制命令后需在终端执行。
 
 准备分析自己的项目时，运行 `python -B -m optiscout doctor` 检查环境。试改和采纳需要 Git，GitHub CLI 可选。Windows 也可使用 `optiscout.cmd`。面板中复制的命令以 `optiscout` 开头，若未加入 PATH，请在源码目录中将它替换为 `python -B -m optiscout`。
 
@@ -142,7 +144,7 @@ python -B -m optiscout improve "运行目录" 001-C02
 - 审批时显示计划输入的最大长度。运行后再看正常返回的最大长度。如果发进去了 4,097 项，只有 3 项以内能算完，就要检查输入条件。更大规模和特定业务条件请补固定样例或独立测试。
 - 普通列表和文本会尝试抽查 512、1,000、1,024、2,048、4,096 及前后各一项。样例中等长的参数会一起变化。不同长度的样例都显示某个整数表示数量时，也会同步改变它。可在定方案前用 `improve.comparison_cases` 调整组数，范围 0 至 512，设为 0 关闭对照。
 - 即使内容相同，对照也会检查返回的列表或字典是否和输入或其他结果共用同一份数据。例如把 `return items.copy()` 改成 `return items`，调用方再修改结果就会改动原列表。
-- 两个版本都抛出异常时，只核对异常类型，单独显示组数。发生差异时，摘要优先显示较短的失败输入。点“看失败日志”可查看这组位置参数，疑似敏感内容会隐藏。
+- 两个版本都抛出异常时，只核对异常类型，单独显示组数。发生差异时，摘要优先显示较短的失败输入。点“查看失败日志”可查看这组位置参数，疑似敏感内容会隐藏。
 - 用第一组输入预热并测 7 批，取每次调用耗时的中位数。只有耗时至少下降 5%，且下降幅度达到两次测量中较大波动的 3 倍，才保留改动。计时前后都核对样例和输入。
 - 结果只代表这组输入。其他功能仍要靠独立测试和人工验收。任务书提示“未设置性能指标”时，不能据此认定提速。
 
@@ -206,7 +208,7 @@ if result["ok"]:
     print(read_events(result["run_dir"], after_seq=0))
 ```
 
-`state.json` 包含阶段、进度和篡改警报。`events.jsonl` 按递增序号记录脱敏事件。`report.json` 提供前三项、完整卡片、替换清单、竞品、未核实项和驳回项。每条建议都说明问题、收益、代价。只写“待确认”“待验证”等占位词的建议保留在未核实清单，不计入前三名和换库统计。写明具体预期后可以标注“待验证”。复制下一步命令即可生成待审批计划。
+`state.json` 包含阶段、进度和篡改警报。`events.jsonl` 按递增序号记录脱敏事件。`report.json` 提供前三项、完整卡片、替换清单、竞品、未核实项和驳回项。每条建议都说明问题、收益、代价。只写“待确认”“待验证”等占位词的建议保留在未核实清单，不计入前三名和换库统计。写明具体预期后可以标注“待验证”。复制方案命令并在终端运行，即可生成待审批计划。
 
 改进结果在 `report.json` 的 `improvements`，实时进度从 `load_run_state` 读取。Python 入口为 `from optiscout.improve import improve, adopt, discard`，三个函数都接收运行目录和计划编号。
 

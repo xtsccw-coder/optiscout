@@ -563,10 +563,10 @@ class PivotTests(ImproveCase):
             zh_html = _render_in_node(view, tab="plans", lang="zh")["view"]
             en_html = _render_in_node(view, tab="plans", lang="en")["view"]
             self.assertIn("换思路（旧版）", zh_html)
-            self.assertIn("尝试了什么", zh_html)
+            self.assertIn("<th>尝试</th>", zh_html)
             self.assertIn("续跑突破", zh_html)
-            self.assertIn("Pivot (legacy)", en_html)
-            self.assertIn("What Was Tried", en_html)
+            self.assertIn("New approach (legacy)", en_html)
+            self.assertIn("<th>Attempt</th>", en_html)
 
         # 6d. 旧版 -fork2 状态续跑若继续无突破，识别已换过思路并在再失败 pivot_after 轮后停止，绝不再切分支
         self.cfg["improve"].update(max_rounds=8, pivot_after=2, stop_after=2)
@@ -714,10 +714,10 @@ class PivotTests(ImproveCase):
                 self.assertNotIn("<img ", html)
                 self.assertNotIn('href="javascript:', html)
             self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", zh_plans)
-            self.assertIn("尝试了什么", zh_plans)
+            self.assertIn("<th>尝试</th>", zh_plans)
             self.assertIn("换思路", zh_plans)
-            self.assertIn("What Was Tried", en_plans)
-            self.assertIn("Pivot", en_plans)
+            self.assertIn("<th>Attempt</th>", en_plans)
+            self.assertIn("New approach", en_plans)
 
 
 if __name__ == "__main__":

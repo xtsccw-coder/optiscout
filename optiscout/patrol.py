@@ -484,7 +484,7 @@ def _render(doc):
                       "驳回　" + chr(96) + c["dismiss_cmd"] + chr(96)])
     lines.extend(["", "## 变化记录"])
     for c in doc["changes"]:
-        decision = "已驳回" if c["dismissed"] else c["decision"]
+        decision = "已驳回" if c["dismissed"] else {"act": "需处理", "watch": "继续关注", "ignore": "已忽略"}.get(c["decision"], c["decision"])
         value = c["key_new_value"]
         if c["change_type"] == "dependency_changed":
             value = "、".join(c.get("manifests", [])) or "依赖清单"
@@ -494,7 +494,7 @@ def _render(doc):
         if c["change_type"] == "license_changed":
             lines.append("  " + text(c["ref"].get("license_risk")))
     delta = doc["project_changes"]
-    lines.extend(["", "## 项目侧变化", "HEAD 变化　" + ("是" if delta["head_changed"] else "否"),
+    lines.extend(["", "## 项目变化", "HEAD 变化　" + ("是" if delta["head_changed"] else "否"),
                   "依赖或配置文件变化　" + ("是" if delta["deps_changed"] else "否")])
     lines.extend("- " + text(s) for s in description(delta.get("dependency_delta")))
     for k, label in (("added", "新增"), ("modified", "修改"), ("deleted", "删除")):
@@ -620,7 +620,7 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
             decision=c["decision"], key_value=c["key_new_value"])
     doc["pending_count"] = len(state["pending_alerts"])
     if initial:
-        doc["summary"] = "已建立巡逻基线，首次建基线不推送提醒"
+        doc["summary"] = "已记录当前版本，下次巡逻会列出变化。"
     elif doc["changes"]:
         doc["summary"] = f"本次新增 {len(pending)} 条变化，提醒 {len(doc['pushed'])} 条。"
         if doc["pending_count"]:
@@ -628,12 +628,12 @@ def _patrol(pipe, path, p, source, doc, checkpoint, force_broad):
     elif doc["project_changes"].get("dependency_delta"):
         doc["summary"] = "依赖或配置文件有变化，本轮没有新的评审建议。"
     else:
-        doc["summary"] = "本次巡逻未发现新的实质变化。"
+        doc["summary"] = "本次巡逻已完成，没有发现需要提醒的新变化。"
     if checkpoint.get("answered"):
         checkpoint["changes"] = doc["changes"]
         save(pipe.folder / "patrol_checkpoint.json", **checkpoint)
     if pipe.args.dry_run:
-        doc.update(summary="仅预演，未推进巡逻基线。", pushed=[])
+        doc.update(summary="本次为预演，未更新对照基线。", pushed=[])
     state.update(_baseline_fields(p), baseline_run=str(pipe.folder), known_urls=sorted(state["known_urls"]),
                  last_tracked=timestamp, target=str(pipe.root))
     if initial or wide:

@@ -124,7 +124,7 @@ class PipelineTests(LocalCase):
                 patch("optiscout.backends.Backend._launch", side_effect=AssertionError):
             self.assertEqual(self.invoke(self.argv), 0)
         report = (self.run_dir / "report.md").read_text("utf8")
-        for value in ("C01", "C02", "G01", "GPL/AGPL", "已驳回", "tenacity", "演示数据"):
+        for value in ("C01", "C02", "G01", "GPL/AGPL", "暂不处理", "tenacity", "演示数据"):
             self.assertIn(value, report)
         self.assertLess(report.index("C02"), report.index("C01"))
         self.assertEqual(len(read(self.run_dir / "references.json")["cards"]), 4)

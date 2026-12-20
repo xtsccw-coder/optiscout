@@ -198,6 +198,20 @@ class ScanReview(LocalCase):
         for path in ("", "github.com/evil/x", "golang.org/x/net", "example.com/pkg", "github%2ecom/a"):
             self.assertFalse(is_stdlib_url("https://pkg.go.dev/" + path))
 
+    def test_report_replacement_badge_uses_only_a_verified_library(self):
+        candidate = dict(id="C01", status="verified", title="缓存", locations=[], impact={"reason": "慢"})
+        ref = dict(status="verified", url="https://example.org/ref")
+        refs = [dict(ref, kind="article", name="文章"), dict(ref, kind="library", name="不可用", link_safe=False),
+                dict(ref, kind="stdlib", name="functools")]
+        result = dict(id="C01", status="verified", verdict="replace_with_library", problem="慢",
+                      reason="可用", expected_gain="减少重复", cost="验证输入", refs=refs)
+        data = build_report_data({}, [candidate], dict(cards=[result]), [])
+        self.assertEqual([r["name"] for r in data["adopt_libraries"]], ["functools"])
+        report = data["markdown"]
+        self.assertIn("【可用现成库替代：functools】", report)
+        self.assertNotIn("【可用现成库替代：文章】", report)
+        self.assertNotIn("【可用现成库替代：不可用】", report)
+
     def test_repo_adoption(self):
         c = dict(id="C01", status="verified", title="压缩", locations=[], impact={"reason": "慢"})
         hit = dict(url="https://github.com/example/demo", name="repo", kind="repo", repo_id=23, license="GPLv3")
@@ -206,7 +220,7 @@ class ScanReview(LocalCase):
         data = build_report_data(dict(license="MIT"), [c], dict(cards=[result]), [])
         self.assertEqual(data["adopt_libraries"][0]["repo_id"], 23)
         self.assertTrue(data["top3"][0]["has_gpl_warning"])
-        self.assertIn("repo", data["markdown"].split("## 别自己写了，用现成库")[1].split("## 参考卡片")[0])
+        self.assertIn("repo", data["markdown"].split("## 可用现成库替代")[1].split("## 参考卡片")[0])
         self.assertNotIn("None", data["markdown"])
         del answer["cost"]
         self.assertIn("缺少收益或代价说明", card(c, answer, [hit], "MIT")["issues"])
