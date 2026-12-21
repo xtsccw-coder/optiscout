@@ -6,6 +6,9 @@ import json
 import keyword
 import math
 import re
+import sys
+import shlex
+import os
 from statistics import median
 
 from . import differential
@@ -233,7 +236,7 @@ def generate(spec, available, *, test_cases=(), comparison_limit=differential.DE
         raise ValueError("自动计时目标必须是证据行所在的 Python 顶层函数")
     if not isinstance(cases, list) or not 2 <= len(cases) <= 6:
         raise ValueError("自动计时需要 2 至 6 组输入与期望输出")
-    # 方案员提供的第一组仍负责计时。函数文档已有的边界行为也必须核对。
+    # 轮换使用不同输入进行计时。函数文档已有的边界行为也必须核对。
     rows, distinct, expected, seeds = [], [], [], []
     docs = target.get("examples", [])
     n_doc = n_test = 0
@@ -277,7 +280,7 @@ def generate(spec, available, *, test_cases=(), comparison_limit=differential.DE
     path = module.replace(".", "/") + ".py"
     script = (
         "import sys,json,timeit,statistics,pathlib,copy,importlib;"
-        "sys.path.insert(0,'.');"
+        "sys.path[:0]=['.','src'];"
         f"m=importlib.import_module('{module}');"
         f"assert pathlib.Path(m.__file__).resolve()==pathlib.Path('{path}').resolve(),'wrong module';"
         f"f=m.{fn};cases=[" + ",".join(rows) + "];"
@@ -285,13 +288,15 @@ def generate(spec, available, *, test_cases=(), comparison_limit=differential.DE
         "check=lambda:all(repr(f(*a))==repr(y) for a,y in cases)"
         " and repr(cases)==repr(original);"
         "assert check(),'wrong output or modified inputs';"
-        "timer=timeit.Timer(lambda:f(*cases[0][0]));"
+        "import itertools;cycle=itertools.cycle(cases);"
+        "timer=timeit.Timer(lambda:f(*next(cycle)[0]));"
         "n=min(10000,max(1,int(0.02/max(timer.timeit(1),1e-9))));"
         "samples=[t*1000/n for t in timer.repeat(7,n)];"
         "assert check(),'unstable output or modified inputs';"
         "print(json.dumps(dict(ms=statistics.median(samples),samples_ms=samples,loops=n)))"
     )
-    metric = dict(command='python -I -B -c "' + script + '"', direction="min", json_path="ms",
+    interpreter = ('"' + sys.executable + '"') if os.name == "nt" else shlex.quote(sys.executable)
+    metric = dict(command=interpreter + ' -I -B -c "' + script + '"', direction="min", json_path="ms",
                   guards=[], sampling=SAMPLING)
     size_note = ""
     if distinct[0] and isinstance(distinct[0][0], (list, str)):
@@ -301,11 +306,11 @@ def generate(spec, available, *, test_cases=(), comparison_limit=differential.DE
         largest = max(len(args[0]) for args in distinct if args and isinstance(args[0], kind))
         size_note = f"首个参数有 {first} {unit}。"
         if largest > first:
-            size_note += f"较大样例（最多 {largest} {unit}）只验答案，不计时。"
+            size_note += f"较大样例（最多 {largest} {unit}）也参与计时。"
     doc_note = f"（补充 {n_doc} 组文档样例）" if n_doc else ""
     if n_test:
         doc_note += f"（补充 {n_test} 组项目测试）"
-    note = (f"导入并计时 {name}，前后核对 {len(rows)} 组样例{doc_note}。只用第一组预热和计时，"
+    note = (f"导入并计时 {name}，前后核对 {len(rows)} 组样例{doc_note}。轮换不同样例预热和计时，"
             + size_note + "测 7 批，取单次耗时中位数（毫秒）。至少快 5% 且改善幅度达到两组中较大波动的 3 倍才保留。")
     if comparison := differential.build(module, fn, seeds, comparison_limit):
         metric["comparison"] = comparison

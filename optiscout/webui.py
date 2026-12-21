@@ -1,6 +1,6 @@
 """优化侦察本地只读网页面板：纯标准库 http.server + Edge/Chrome 应用模式窗口。
 
-严格只绑 127.0.0.1、只读（仅 GET/HEAD，其余所有方法返回 405 + Allow: GET, HEAD）、
+普通面板只绑 127.0.0.1、只读。桌面进程可单独启用需要会话令牌的 /api/v2 操作。
 校验单 Host 头防 DNS 重绑定、严格 CSP、路径沙盒只读运行目录内白名单文本文件；
 与 records.py 共用报告有效性判定和保选项续跑命令，绝不展示失效旧报告。
 """
@@ -132,7 +132,7 @@ def _exists_rel(folder: Path, rel: str | None) -> str | None:
 
 def _derive_status(state: dict) -> str:
     raw = state.get("status")
-    if isinstance(raw, str) and raw in ("running", "done", "partial", "failed"):
+    if isinstance(raw, str) and raw in ("running", "done", "partial", "failed", "cancelled"):
         return raw
     stages = _obj(state.get("stages"))
     vals = [_obj(v).get("status") for v in stages.values()]
@@ -940,7 +940,13 @@ def panel_url(port: int, run_id: str = "") -> str:
 class PanelServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, cfg: dict, *, extra_run: Path | None = None):
+    def __init__(self, addr, cfg: dict, *, extra_run: Path | None = None, desktop_token=None):
+        self.desktop_api = None
+        if desktop_token:
+            from .desktop_api import DesktopApi
+            if addr[0] != "127.0.0.1" or len(desktop_token) < 32:
+                raise ValueError("桌面会话必须使用回环地址和随机令牌")
+            self.desktop_api = DesktopApi(cfg, desktop_token)
         super().__init__(addr, Handler)
         self.cfg = cfg
         self.extra_run = check_path(extra_run.resolve()) if extra_run is not None else None
@@ -948,6 +954,11 @@ class PanelServer(ThreadingHTTPServer):
         self.last_hit = time.monotonic()
         self._cache: dict[str, tuple] = {}
         self._lock = threading.Lock()
+
+    def server_close(self):
+        if self.desktop_api:
+            self.desktop_api.close()
+        super().server_close()
 
     def run_map(self) -> tuple[dict[str, Path], str | None]:
         out: dict[str, Path] = {}
@@ -1081,6 +1092,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         path = url.path
+        if path.startswith("/api/v2/") and self.server.desktop_api:
+            return self._desktop(path)
         try:
             if path in ("/", "/index.html"):
                 return self._static("index.html")
@@ -1126,7 +1139,52 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, b"forbidden", "text/plain")
         self._send(405, b"read-only", "text/plain", extra_headers={"Allow": "GET, HEAD"})
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
+    def _desktop(self, path):
+        api = self.server.desktop_api
+        tokens = self.headers.get_all("X-Optiscout-Session") or []
+        origins = self.headers.get_all("Origin") or []
+        local = "http://127.0.0.1:" + str(self.server.server_port)
+        if (not api or not self._host_ok() or len(tokens) != 1 or not api.authorized(tokens[0])
+                or (origins and origins != [local])):
+            # Windows can reset the connection before the 403 reaches the client if
+            # a small request body is still buffered when the socket closes.
+            size = self.headers.get("Content-Length", "")
+            if self.command == "POST" and size.isascii() and size.isdigit() and len(size) <= 5 and int(size) <= 65536:
+                self.connection.settimeout(2)
+                try:
+                    self.rfile.read(int(size))
+                except OSError:
+                    pass
+            return self._json({"error": "桌面会话无效"}, 403)
+        try:
+            body = {}
+            if self.command == "POST":
+                lengths = self.headers.get_all("Content-Length") or []
+                if (self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not lengths[0].isdigit()
+                        or self.headers.get_content_type() != "application/json"):
+                    return self._json({"error": "请发送 JSON 对象"}, 400)
+                size = int(lengths[0])
+                if size > 65536:
+                    return self._json({"error": "请求过大"}, 413)
+                self.connection.settimeout(10)
+                body = json.loads(self.rfile.read(size))
+            return self._json(api.dispatch(self.command, path, body, tokens[0]))
+        except PermissionError:
+            return self._json({"error": "授权无效或确认已过期"}, 403)
+        except LookupError:
+            return self._json({"error": "资源不存在"}, 404)
+        except (ValueError, TypeError, RecursionError) as exc:
+            return self._json({"error": redact(str(exc))[:300]}, 400)
+        except Exception:
+            return self._json({"error": "操作未完成，请检查项目和本机配置"}, 500)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/v2/"):
+            return self._desktop(path)
+        return self._refuse()
+
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _refuse
 
     def __getattr__(self, name: str):
         if name.startswith("do_"):

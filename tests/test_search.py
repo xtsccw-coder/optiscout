@@ -73,7 +73,7 @@ class SearchTests(LocalCase):
             fetch.assert_called_once()
 
     def test_magpie_effort_uses_selected_channel_and_final_message(self):
-        model = "workbuddy-ai/deepseek-v4.1-flash"
+        model = "configured-ai/model"
         cfg = dict(model=model, base_url="http://127.0.0.1:3425", max_output_tokens=32000,
                    roles={"judge": {"effort": "high"}})
         options = {"compare": {"effort": "max"}}
@@ -86,7 +86,7 @@ class SearchTests(LocalCase):
             {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}])
         with patch("optiscout.backends.urllib.request.build_opener") as opener, patch(
                 "optiscout.backends.json.load", side_effect=[
-                    {"data": [{"id": model.replace("workbuddy-ai/", "workbuddy/")}, {"id": model}]}, response]):
+                    {"data": [{"id": model}, {"id": model}]}, response]):
             text, reply = magpie(role_cfg, "test", 1)
         req = opener.return_value.open.call_args_list[1].args[0]
         self.assertTrue(req.full_url.endswith("/v1/responses"))
@@ -97,7 +97,7 @@ class SearchTests(LocalCase):
         self.assertEqual(reply["usage"]["input_tokens"], 3)
 
     def test_magpie_budget_per_role_and_unconfigured_default(self):
-        model = "workbuddy-ai/deepseek-v4.1-flash"
+        model = "configured-model"
         cfg = dict(model=model, base_url="http://127.0.0.1:3425", effort="max",
                    roles={"judge": {"max_output_tokens": 4096}})
         options = {"compare": {"max_output_tokens": 8192}}
@@ -113,7 +113,7 @@ class SearchTests(LocalCase):
                 self.assertEqual(json.loads(req.data)["max_output_tokens"], cap)
 
     def test_magpie_incomplete_result_never_becomes_a_card(self):
-        model = "workbuddy-ai/deepseek-v4.1-flash"
+        model = "configured-model"
         cfg = dict(model=model, base_url="http://127.0.0.1:3425", effort="max")
         with patch("optiscout.backends.urllib.request.build_opener") as opener, patch(
                 "optiscout.backends.json.load", side_effect=[
@@ -123,7 +123,7 @@ class SearchTests(LocalCase):
         self.assertEqual(opener.return_value.open.call_count, 2)
 
     def test_magpie_output_limit_and_channel_mismatch(self):
-        model = "workbuddy-ai/deepseek-v4.1-flash"
+        model = "configured-ai/model"
         cfg = dict(model=model, base_url="http://127.0.0.1:3425", effort="max", max_output_tokens=32000)
         for response, why in [
             ({"status": "completed", "model": model.replace("-ai/", "/")}, "渠道"),
@@ -161,17 +161,17 @@ class SearchTests(LocalCase):
                 fetch_json("https://example.org/api", 2)
 
     def test_magpie_refresh(self):
-        cfg = dict(model="pick:deepseek", base_url="http://127.0.0.1:12345")
+        cfg = dict(model="pick:local", base_url="http://127.0.0.1:12345")
         with patch("optiscout.backends.urllib.request.build_opener") as opener, \
                 patch("optiscout.backends.json.load", side_effect=[
-                    {"data": [{"id": "google/deepseek"}, {"id": "local/deepseek-1"}]},
+                    {"data": [{"id": "google/local"}, {"id": "local/local-1"}]},
                     {"content": [{"type": "text", "text": "one"}]},
-                    {"data": [{"id": "local/deepseek-2"}]},
+                    {"data": [{"id": "local/local-2"}]},
                     {"content": [{"type": "text", "text": "two"}]}]):
             self.assertEqual(magpie(cfg, "test", 1)[0], "one")
             self.assertEqual(magpie(cfg, "test", 1)[0], "two")
             calls = opener.return_value.open.call_args_list
-            self.assertEqual(json.loads(calls[1].args[0].data)["model"], "local/deepseek-1")
-            self.assertEqual(json.loads(calls[3].args[0].data)["model"], "local/deepseek-2")
+            self.assertEqual(json.loads(calls[1].args[0].data)["model"], "local/local-1")
+            self.assertEqual(json.loads(calls[3].args[0].data)["model"], "local/local-2")
         with self.assertRaises(ValueError):
             magpie(dict(cfg, base_url="https://example.org:443"), "test", 1)

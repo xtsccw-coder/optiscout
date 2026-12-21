@@ -1,4 +1,4 @@
-"""Windows 相关的小工具：带超时的子进程（超时杀整棵进程树）、命名互斥和签名检查。改自 gosanke。"""
+"""Windows 相关的小工具：带超时的子进程（超时杀整棵进程树）、命名互斥和签名检查。"""
 from __future__ import annotations
 
 import ctypes

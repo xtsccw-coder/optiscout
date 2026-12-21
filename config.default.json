@@ -18,7 +18,10 @@
     "command_timeout": 120,
     "comparison_cases": 256,
     "max_seconds": 3600,
-    "budget": {"max_calls": 16, "max_input_chars": 480000}
+    "budget": {
+      "max_calls": 16,
+      "max_input_chars": 480000
+    }
   },
   "patrol": {
     "broad_search_interval_days": 7,
@@ -35,54 +38,33 @@
     "bench": ""
   },
   "roles": {
-    "analyst": "codex_exec",
-    "scout": "antigravity",
-    "judge": "antigravity",
-    "planner": "codex_exec",
-    "executor": "codex_exec",
-    "reviewer": "antigravity"
+    "scout_analyst": "codex_exec",
+    "fixer": "codex_exec",
+    "reviewer": "codex_exec"
   },
   "role_options": {},
   "backends": {
+    "openai_compat": {},
+    "anthropic_api": {},
+    "gemini_api": {},
+    "codex_exec": {
+      "exe": "auto",
+      "sandbox": "workspace-write"
+    },
     "claude": {
       "exe": "claude"
     },
-    "codex_exec": {
-      "exe": "auto",
-      "model": "gpt-6.3-astra",
-      "effort": "high",
-      "sandbox": "danger-full-access"
-    },
-    "codex_script": {
-      "via": "direct",
-      "model": "gpt-6.3-astra",
-      "effort": "high",
-      "exe": "auto",
-      "sandbox": "full"
+    "gemini": {
+      "exe": "gemini"
     },
     "antigravity": {
       "exe": "agy.exe",
-      "model": "Gemini 4 Neon (XHigh)",
-      "roles": {
-        "scout": {
-          "model": "Gemini 4 Neon (High)"
-        },
-        "compare": {
-          "model": "Gemini 4 Neon (XHigh)"
-        },
-        "judge": {
-          "model": "Gemini 4 Neon (XHigh)"
-        }
-      },
       "stamp_file": "~/.optiscout/antigravity-last-call.txt",
       "min_interval_sec": 10,
-      "mutex_name": "Local\\gosanke-antigravity"
+      "mutex_name": "Local\\optiscout-antigravity"
     },
-    "magpie": {
-      "model": "pick:deepseek",
-      "max_output_tokens": 32000
-    },
-    "fake": {}
+    "fake": {},
+    "magpie": {}
   },
   "timeout": 1200,
   "search": {
@@ -97,13 +79,18 @@
       "github": 2.1,
       "pypi": 1,
       "npm": 1,
-      "web": 10
+      "web": 10,
+      "crates": 1,
+      "go": 1
     },
     "code": false,
     "project_hints": [],
-    "web_timeout": 180
+    "web_timeout": 180,
+    "cache_ttl": 604800,
+    "cache_limit": 500
   },
   "max_feature_gaps": 5,
   "judge_batch_size": 8,
-  "json_repair_retry": true
+  "json_repair_retry": true,
+  "review_policy": "auto"
 }

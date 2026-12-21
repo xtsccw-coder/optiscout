@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import benchmark, differential
-from .backends import Backend
+from . import benchmark, differential, edits
+from .providers import ADAPTERS
+from .backends import Backend, repair_prompt
 from .budget import BudgetController, BudgetExceeded
 from .common import (check_path, config, digest, number, prompt, read, resolve_role,
                      save, validate_improve_roles, write_lock)
@@ -22,7 +23,7 @@ from .privacy import redact, safe_data
 from .records import extract_resume_options
 from .snapshot import Tamper, diff_snapshots, reparse, safe_tree, strict_snapshot, tree_entries
 from .winutil import fs_path, run_process
-from .worktree import (OID, PROTECTED, Violation, check_location, commit, final_diff, git,
+from .worktree import (OID, PROTECTED, RoundLimit, Violation, check_location, commit, final_diff, git,
                        dirty_files, head, local_env, remove_worktree, repository, scope, status, validate_path)
 
 
@@ -424,6 +425,7 @@ class Improvement:
         warnings = [message for _, message in measurement_issues(self.doc)]
         if file.exists():
             s = self.s = read(file)
+            s.setdefault("review_mode", validate_improve_roles(self.cfg, allow_fake=True))
             if (s["plan_id"] != self.doc["id"] or s["content_digest"] != self.doc["content_digest"]
                     or s["baseline_head"] != self.doc["baseline_head"] or s["roles"] != self.identity):
                 raise ValueError("断点与计划或模型分工不一致，请检查旧现场后 discard")
@@ -458,7 +460,7 @@ class Improvement:
         if status(self.root):
             warnings.append("主工作区有未提交改动，本次仅从获批提交创建独立工作树。")
         git(self.root, "worktree", "add", "-b", branch, self.wt, base)
-        self.s = dict(plan_id=self.doc["id"], content_digest=self.doc["content_digest"], roles=self.identity,
+        self.s = dict(review_mode=validate_improve_roles(self.cfg, allow_fake=True), plan_id=self.doc["id"], content_digest=self.doc["content_digest"], roles=self.identity,
                       baseline_head=base, branch=branch, worktree=str(self.wt), final_commit=base,
                       git_dir=str(Path(git(self.wt, "rev-parse", "--absolute-git-dir")).resolve()), best_commit=base,
                       phase="baseline" if self.has_baseline else "execute", status="running",
@@ -493,10 +495,13 @@ class Improvement:
 
     def snapshots(self):
         safe_tree(self.wt)
-        outside = {"主工作区": strict_snapshot(self.root), "运行目录": strict_snapshot(self.folder, self.wt)}
+        protected = {name.replace("\\", "/") for name in self.doc["files"]}
+        root_snapshot = strict_snapshot(self.root, metadata_only=True, protected=protected)
+        root_snapshot["git_status"] = status(self.root)
+        outside = {"主工作区": root_snapshot, "运行目录": strict_snapshot(self.folder, self.wt)}
         common = Path(self.s["git_dir"]).parent.parent
         if not common.is_relative_to(self.root):
-            outside["Git 元数据"] = strict_snapshot(common)
+            outside["Git 元数据"] = strict_snapshot(common, metadata_only=True)
         return outside, strict_snapshot(self.wt)
 
     @contextmanager
@@ -515,6 +520,17 @@ class Improvement:
                 changed.extend(n for n in files.keys() | new.keys() if files.get(n) != new.get(n))
                 if role == "executor":
                     self.created = new.keys() - files.keys()
+                elif role == "command" and changed:
+                    candidates = [n for n in changed if n in new and
+                                  (set(n.casefold().split("/")) & {"target", "coverage", ".pytest_cache", ".hypothesis",
+                                   "dist", "obj", "bin", ".gradle", ".vite", "__pycache__"}
+                                   or n.endswith(".tsbuildinfo"))]
+                    if candidates:
+                        proc = run_process(["git", "check-ignore", "--stdin", "-z"], cwd=self.wt,
+                                           env=local_env(), input_text="\0".join(candidates) + "\0", timeout=15)
+                        if not proc.returncode:
+                            ignored = set(proc.stdout.split("\0"))
+                            changed[:] = [n for n in changed if n not in ignored]
                 if role in ("reviewer", "command") and changed or ".git" in changed:
                     changes["独立工作树"] = diff_snapshots(before, after)
             except (OSError, ValueError) as exc:
@@ -526,9 +542,15 @@ class Improvement:
                            if isinstance(d, dict) else str(d) for area, d in changes.items()]
                 raise Tamper(f"{owner}期间检测到异常改动，已作废结果并保留现场，涉及" + "、".join(details))
 
-    def model(self, role, **extra):
+    def model(self, role, *, repair=None, **extra):
         s = self.s
-        message = prompt(role, safe_data(dict(plan=self.doc, brief=self.md, **extra)))
+        message = repair if repair is not None else prompt(role, safe_data(dict(plan=self.doc, brief=self.md, **extra)))
+        name, cfg = self.roles[role]
+        patch = role == "executor" and (name in ADAPTERS or name == "gemini" or
+                (name == "fake" and self.cfg.get("desktop_edits")))
+        if patch:
+            sources = edits.editable(self.wt, self.doc, self.opts)
+            message = edits.edit_request(message, sources)
         if self.remaining(self.cfg["timeout"]) < 1:
             s["budget_reason"] = "seconds"
             raise BudgetExceeded("剩余时间不足以调用模型")
@@ -539,7 +561,6 @@ class Improvement:
             s["budget_reason"] = "calls" if self.budget.calls_used >= self.budget.max_calls else "input_chars"
             raise
         s.pop("required_input_chars", None)
-        name, cfg = self.roles[role]
         completed = s["rounds"][-1]["round"] if s["rounds"] else 0
         call = dict(role=role, backend=name, round=completed + int(role == "executor"))
         s["calls"].append(call)
@@ -566,13 +587,22 @@ class Improvement:
                         self.budget.input_chars_used -= len(message)
                         raise
                     reply = backend.call(message, cwd=self.wt, role=role,
-                                         mode="write" if role == "executor" else "read",
-                                         timeout=timeout, expect_json=role == "reviewer")
+                                         mode="write" if role == "executor" and not patch else "read",
+                                         timeout=timeout, expect_json=role == "reviewer" or patch)
+                    if patch and reply.ok:
+                        import hashlib
+                        from .plan import _path
+                        for filename, content in edits.replacements(sources, reply.data, self.opts).items():
+                            edits.replace_file(_path(self.wt, filename), content.encode(),
+                                               hashlib.sha256(sources[filename].encode()).hexdigest())
                 archive_calls(Path(temp), self.path / "calls", len(s["calls"]))
         finally:
             call["seconds"] = round(time.monotonic() - start, 3)
         call["ok"] = reply.ok
         if not reply.ok:
+            if (role == "reviewer" and repair is None and self.cfg["json_repair_retry"] and
+                    reply.error.startswith("响应 JSON 格式错误") and not changed and name != "fake"):
+                return self.model(role, repair=repair_prompt(reply.text))
             if (reply.account_issue or "额度" in reply.error) and not changed:
                 s["phase"] = "execute" if role == "executor" else "review"
                 s["budget_reason"] = "backend"
@@ -586,7 +616,7 @@ class Improvement:
             return self.command("metric", self.metric["command"])
         s = self.s
         for saved in s["checks"]:
-            if saved["kind"] == "comparison" and saved["commit"] == s["final_commit"]:
+            if saved["ok"] and not saved["timed_out"] and saved["kind"] == "comparison" and saved["commit"] == s["final_commit"]:
                 return saved
         row = dict(kind="comparison", index=0, command=differential.note(self.comparison),
                    output=f"check-{len(s['checks']) + 1:03}.txt", summary="", seconds=0,
@@ -634,7 +664,7 @@ class Improvement:
     def command(self, kind, cmd, index=0):
         # 同一提交上已经完成的检查可复用，避免多命令中途被打断时重跑前几条。
         for completed in self.s["checks"]:
-            if (completed["commit"] == self.s["final_commit"] and completed["kind"] == kind
+            if (completed["ok"] and not completed["timed_out"] and completed["commit"] == self.s["final_commit"] and completed["kind"] == kind
                     and completed["command"] == cmd and completed["index"] == index):
                 return completed
         shell = (f'cmd.exe /d /s /c "{cmd}"' if os.name == "nt" else ["/bin/sh", "-c", cmd])
@@ -733,11 +763,11 @@ class Improvement:
                 path = fs_path(self.wt) / name
                 if name.endswith("/") and path.is_dir() and not any(path.iterdir()):
                     path.rmdir()
-            if no_change and experiment and s["best_commit"] != s["baseline_head"]:
+            if (no_change or isinstance(exc, RoundLimit)) and experiment and s["best_commit"] != s["baseline_head"]:
                 # 已有保留的改进时，执行者判断不必再改就是收敛：拿最佳提交去验证和审查，不能把成果判成失败。
                 if s["final_commit"] != s["best_commit"]:
                     raise ValueError("最佳提交与当前提交不一致，停止收尾") from exc
-                note = "执行者认为已无可继续改进，提前结束实验"
+                note = "执行者认为已无可继续改进，提前结束实验" if no_change else "本轮超出改动上限，保留此前最佳提交"
                 row.update(reason=note, early_stop=note)
                 s["early_stop_reason"] = note
                 s["scope"], s["diff_sha256"], _ = final_diff(self.wt, self.doc, self.opts, s["final_commit"])
@@ -957,7 +987,9 @@ class Improvement:
             self.rework(verdict["issues"])
         else:
             s.update(status="done", phase="done")
-            summary = "改进已通过交叉审查，请完成人工验收后决定是否采纳。"
+            summary = ("改进已通过同模型独立复核，请完成人工验收后决定是否采纳。"
+                       if s.get("review_mode") == "same_family_independent" else
+                       "改进已通过交叉审查，请完成人工验收后决定是否采纳。")
             if self.metric and self.metric.get("sampling") == benchmark.SAMPLING:
                 base = s["rounds"][0]["metric"]
                 last = next(r["metric"] for r in reversed(s["rounds"]) if r["kept"])
@@ -1155,8 +1187,15 @@ def _delivery(run_dir, plan_id, merge, cfg, on_event):
         return _deliver(folder, pid, merge=merge, cfg=cfg, on_event=on_event)
 
 
-def adopt(run_dir, plan_id, *, cfg=None, on_event=None):
-    return _delivery(run_dir, plan_id, True, cfg, on_event)
+def adopt(run_dir, plan_id, *, cfg=None, on_event=None, cleanup=False):
+    delivered = _delivery(run_dir, plan_id, True, cfg, on_event)
+    if cleanup:
+        try:
+            return discard(run_dir, plan_id, on_event=on_event)
+        except (OSError, ValueError, Tamper) as exc:
+            delivered["cleanup_error"] = redact(exc)
+            delivered["summary"] = "已采纳，清理未完成。请检查独立工作树后再清理。"
+    return delivered
 
 
 def discard(run_dir, plan_id, *, on_event=None):

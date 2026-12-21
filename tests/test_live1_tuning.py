@@ -246,19 +246,17 @@ class DedupeAndProjectQueryTests(LocalCase):
 
 class RoleModelAndMergeCallTests(LocalCase):
     def test_default_role_models_and_antigravity_serial_preserved(self):
-        default_cfg = config()
+        default_cfg = config(ROOT / "config.default.json")
         self.assertEqual(default_cfg["judge_batch_size"], 8)
-        self.assertEqual(resolve_role(default_cfg, "scout")[1]["model"], "Gemini 4 Neon (High)")
-        self.assertEqual(resolve_role(default_cfg, "compare")[1]["model"], "Gemini 4 Neon (XHigh)")
-        self.assertEqual(resolve_role(default_cfg, "judge")[1]["model"], "Gemini 4 Neon (XHigh)")
-
-        # 切换 scout 到 codex_exec 时，不应串用 antigravity 的模型名
+        for role in ("scout", "compare", "judge"):
+            self.assertNotIn("model", resolve_role(default_cfg, role)[1])
         switched = copy.deepcopy(default_cfg)
         switched["roles"]["scout"] = "codex_exec"
-        self.assertEqual(resolve_role(switched, "scout")[1]["model"], "gpt-6.3-astra")
+        switched["backends"]["codex_exec"]["model"] = "test-model"
+        self.assertEqual(resolve_role(switched, "scout")[1]["model"], "test-model")
 
         # 顶层 role_options 可单独覆盖任意角色的 model 和 effort
-        switched["role_options"] = {"analyst": {"model": "gpt-6.3-astra", "effort": "max"}}
+        switched["role_options"] = {"analyst": {"model": "test-model", "effort": "max"}}
         validate_config(switched)
         self.assertEqual(resolve_role(switched, "analyst")[1]["effort"], "max")
 
@@ -272,14 +270,15 @@ class RoleModelAndMergeCallTests(LocalCase):
         with self.assertRaises(ValueError):
             validate_config(bad)
         bad = copy.deepcopy(default_cfg)
-        bad["backends"]["magpie"]["max_output_tokens"] = 0
+        bad["backends"]["magpie"] = {"max_output_tokens": 0}
         with self.assertRaises(ValueError):
             validate_config(bad)
 
         if os.name == "nt":
             exe = self.put("agy.exe", "stub")
             ag_cfg = copy.deepcopy(default_cfg["backends"]["antigravity"])
-            ag_cfg.update(exe=str(exe), stamp_file=str(self.work / "stamp"))
+            ag_cfg.update(exe=str(exe), stamp_file=str(self.work / "stamp"), model="large",
+                          roles={"scout": {"model": "small"}})
             b = Backend("antigravity", ag_cfg)
             pfile = self.put("prompt.md", "test")
             seen_models = {}
@@ -291,9 +290,9 @@ class RoleModelAndMergeCallTests(LocalCase):
                 ser.assert_called_once_with(self.work / "stamp", 10, 10, mutex_name=ag_cfg["mutex_name"])
                 cmd = run.call_args.args[0]
                 seen_models[role] = cmd[cmd.index("--model") + 1]
-            self.assertEqual(seen_models["scout"], "Gemini 4 Neon (High)")
-            self.assertEqual(seen_models["compare"], "Gemini 4 Neon (XHigh)")
-            self.assertEqual(seen_models["judge"], "Gemini 4 Neon (XHigh)")
+            self.assertEqual(seen_models["scout"], "small")
+            self.assertEqual(seen_models["compare"], "large")
+            self.assertEqual(seen_models["judge"], "large")
 
     def test_combined_scout_and_empty_peers_skip_extra_calls(self):
         profile = read(LIVE1 / "profile.json")

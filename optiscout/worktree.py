@@ -24,6 +24,11 @@ class Violation(ValueError):
     pass
 
 
+class RoundLimit(Violation):
+    """A reversible size limit, never used for path or integrity violations."""
+
+
+
 def local_env(cache=None):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     # 只影响子进程。禁用钩子、自动维护、传输、隐式跟踪和可选索引刷新。
@@ -31,7 +36,10 @@ def local_env(cache=None):
                GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1")
     if cache is not None:
         cache = Path(cache)
-        env.update(PYTEST_ADDOPTS=(env.get("PYTEST_ADDOPTS", "") + " -p no:cacheprovider").strip(),
+        env.update(CARGO_TARGET_DIR=str(cache / "cargo"), DOTNET_CLI_HOME=str(cache / "dotnet"),
+                   NPM_CONFIG_CACHE=str(cache / "npm"), GOCACHE=str(cache / "go"), GOENV="off",
+                   HYPOTHESIS_STORAGE_DIRECTORY=str(cache / "hypothesis"),
+                   PYTEST_ADDOPTS=(env.get("PYTEST_ADDOPTS", "") + " -p no:cacheprovider").strip(),
                    COVERAGE_FILE=str(cache / ".coverage"), RUFF_CACHE_DIR=str(cache / "ruff"),
                    MYPY_CACHE_DIR=str(cache / "mypy"))
     options = {"core.hooksPath": os.devnull, "core.fsmonitor": "false",
@@ -211,7 +219,7 @@ def scope(wt, doc, opts, base, end=None, *, limits=True):
         else:
             lines += int(added) + int(deleted)
     if limits and (len(names) > opts["max_files"] or lines > opts["max_lines"]):
-        raise Violation(f"超过单轮上限，改了 {len(names)} 个文件、{lines} 行")
+        raise RoundLimit(f"超过单轮上限，改了 {len(names)} 个文件、{lines} 行")
     return dict(ok=True, files=names, lines=lines)
 
 

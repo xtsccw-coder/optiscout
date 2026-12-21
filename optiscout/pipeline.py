@@ -13,7 +13,7 @@ from .privacy import Sanitizer, redact, safe_data
 from .records import (build_resume_cmd, event_rows, extract_resume_options, list_runs, load_run_state,
                       optional, read_events, record_root)
 from .report import build_report_data, markdown
-from .scan import analyst_profile, assign_id, baseline, excerpts, extract_remotes, files, git, profile, verify
+from .scan import analyst_profile, assign_id, baseline, excerpts, extract_remotes, files, git, profile, symbol_outline, verify
 from .snapshot import diff_snapshots, snapshot_target
 from .scout import scout
 from .search import Search
@@ -31,6 +31,8 @@ class RunOptions:
     max_candidates: int | None = None
     offline: bool = False
     dry_run: bool = False
+    goal: str = "audit"
+    profile_cmd: str | list[str] | None = None
     baseline: bool = False
     test: str | None = None
     bench: str | None = None
@@ -74,6 +76,10 @@ class Pipeline:
     def __init__(self, options, cfg, *, budget=None):
         self.budget = budget or BudgetController()
         args = options if isinstance(options, RunOptions) else RunOptions.from_args(options)
+        if args.goal not in ("audit", "speed", "libs"):
+            raise ValueError("goal 必须为 speed、libs 或 audit")
+        if args.profile_cmd and (args.goal != "speed" or not args.baseline):
+            raise ValueError("测速命令必须指定 speed 并显式同意执行基线")
         self.args = self.options = args
         self.cfg = cfg
         validate_config(cfg)
@@ -205,7 +211,7 @@ class Pipeline:
         folder = self.folder if args.command == "run" else self.input_dir
         backend = self._backend_identity
 
-        common = [self.limit, args.dry_run]
+        common = [self.limit, args.dry_run, args.goal, args.profile_cmd]
         if stage == "probe":
             return digest([*common, args.offline, getattr(args, "_probe", None), self.web_identity])
         if stage == "scan":
@@ -262,7 +268,9 @@ class Pipeline:
 
     def guarded_call(self, backend, message, cwd, role):
         self.event("model_start", "开始模型调用", role=role, input_chars=len(message))
-        before = snapshot_target(self.root, self.folder)
+        from .providers import ADAPTERS
+        guard = backend.name not in ADAPTERS
+        before = snapshot_target(self.root, self.folder, metadata_only=True) if guard else None
         try:
             result = backend.call(message, cwd=cwd, role=role, mode="web" if role == "web" else "read",
                                   timeout=self.cfg["search"].get("web_timeout", self.cfg["timeout"])
@@ -271,7 +279,7 @@ class Pipeline:
             self.event("model_failed", "模型调用异常中止", role=role)
             raise
         finally:
-            diff = diff_snapshots(before, snapshot_target(self.root, self.folder))
+            diff = diff_snapshots(before, snapshot_target(self.root, self.folder, metadata_only=True)) if guard else {"changed": False}
             if diff.pop("changed"):
                 changed = sorted(set(diff["added"] + diff["modified"] + diff["deleted"]))
                 self.state["tamper_warning"] = dict(stage=self.state.get("current_stage"), role=role,
@@ -340,7 +348,7 @@ class Pipeline:
                 raise AccountIssue(f"{result.error}已停止，{retry}。")
             raise RuntimeError(f"{role} {result.error}，已停止，{retry}")
         if role != "web":
-            save(checkpoint, data=result.data)
+            save(checkpoint, data=safe_data(result.data))
         return result.data
 
     def selected(self, items):
@@ -380,18 +388,28 @@ class Pipeline:
                     commands[k] = getattr(self.args, k)
             if commands["timeout"] <= 0:
                 raise ValueError("基线超时须为正数")
-            p["baseline"] = baseline(self.root, commands)
+            if self.args.profile_cmd:
+                from .profiling import profile_command
+                sample = profile_command(self.root, self.args.profile_cmd, source, commands["timeout"])
+                p["baseline"] = [sample]
+                p["entries"] = list(dict.fromkeys([x["file"] for x in sample["hotspots"]] + p["entries"]))
+            else:
+                p["baseline"] = baseline(self.root, commands)
+        p["goal"] = self.args.goal
         self.state.update(project_key=p["project_key"], head=p["git"]["head"])
         index = []
-        snippets = excerpts(source, cfg["source_chars"], entries=p["entries"], index=index)
+        outline_limit = min(6000, cfg["source_chars"] // 10) if len(source) >= 8 else 0
+        snippets = excerpts(source, cfg["source_chars"] - outline_limit, entries=p["entries"], index=index)
+        outline = symbol_outline(snippets, source, outline_limit)
         used = sum(len(k) + len(v) for k, v in snippets.items()) + sum(map(len, index))
+        used += sum(len(k) + sum(len(row) + 3 for row in rows) for k, rows in outline.items())
         p["excerpt_coverage"] = dict(files=len(snippets), indexed_only=len(index), total=p["files"],
                                       chars=used, budget=cfg["source_chars"])
         self.emit("profile", "项目画像", p)
         self.event("scan_profile", "项目画像已生成", current=1, total=2, files=p["files"], lines=p["lines"])
-        save(self.folder / "scan_input.json", snippets=snippets, file_index=index, max_candidates=self.limit)
+        save(self.folder / "scan_input.json", snippets=snippets, file_index=index, symbols=outline, max_candidates=self.limit)
         context = analyst_profile(p)
-        reply = self.model("analyst", dict(profile=context, snippets=snippets, file_index=index,
+        reply = self.model("analyst", dict(profile=context, snippets=snippets, file_index=index, symbols=outline,
                                            max_candidates=self.limit)) if self.limit else {"candidates": []}
         items = reply.get("candidates", [])
         name = cfg["roles"]["analyst"]

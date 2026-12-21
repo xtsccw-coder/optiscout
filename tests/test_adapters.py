@@ -22,9 +22,8 @@ class AdapterReview(LocalCase):
 
     def test_codex_modes(self):
         defaults = read(ROOT / "config.default.json")
-        self.assertEqual(defaults["backends"]["codex_exec"]["sandbox"], "danger-full-access")
-        self.assertEqual(defaults["backends"]["codex_script"]["sandbox"], "full")
-        self.assertEqual(defaults["backends"]["codex_script"]["via"], "direct")
+        self.assertEqual(defaults["backends"]["codex_exec"]["sandbox"], "workspace-write")
+        self.assertNotIn("codex_script", defaults["backends"])
         for short, long in (("full", "danger-full-access"), ("read", "read-only"), ("write", "workspace-write")):
             for value in (short, long):
                 for name in ("codex_exec", "codex_script"):
@@ -34,7 +33,7 @@ class AdapterReview(LocalCase):
                         b._launch("prompt", self.work / "input.md", self.work, "analyst", "read", 8)
                     cmd = run.call_args.args[0]
                     script = name == "codex_script"
-                    self.assertEqual(cmd[cmd.index("-Mode" if script else "--sandbox")+1], short if script else long)
+                    self.assertEqual(cmd[cmd.index("-Mode" if script else "--sandbox")+1], "read" if script else "read-only")
                     self.assertEqual(run.call_args.kwargs["timeout"], 128 if script else 8)
 
     def test_codex_auto(self):
@@ -64,7 +63,7 @@ class AdapterReview(LocalCase):
             b._launch("x", file, self.work / "sub", "judge", "read", 8)
         serial.assert_called_once_with(self.work / "stamp", 10, 8, mutex_name="test")
         cmd, env = launch.call_args.args[0], launch.call_args.kwargs["env"]
-        self.assertIn("--dangerously-skip-permissions", cmd)
+        self.assertNotIn("--dangerously-skip-permissions", cmd)
         self.assertEqual(cmd[cmd.index("--add-dir")+1], str(file.parent))
         self.assertEqual(env["HTTP_PROXY"], "system-http")
         self.assertEqual(env["HTTPS_PROXY"], "system-https")
@@ -91,7 +90,7 @@ class AdapterReview(LocalCase):
             Backend("claude", {"exe": str(self.put("cli.exe", "stub"))})._launch(
                 "x", self.work / "p", self.work, "web", "web", 1)
             cmd = run.call_args.args[0]
-            self.assertIn("--dangerously-skip-permissions", cmd)
+            self.assertNotIn("--dangerously-skip-permissions", cmd)
             self.assertEqual(cmd[cmd.index("--allowedTools")+1], "WebSearch")
 
     def test_json_extraction(self):

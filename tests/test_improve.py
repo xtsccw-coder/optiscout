@@ -126,7 +126,7 @@ class ImproveTests(ImproveCase):
         with self.assertRaisesRegex(ValueError, "不干净"):
             adopt(self.folder, self.pid)
         self.repo("restore", "--source=HEAD", "--staged", "--worktree", "other.txt")
-        self.cli("adopt", self.folder, self.pid)
+        self.cli("adopt", self.folder, self.pid, "--keep-worktree")
         self.assertEqual(head(self.target), s["final_commit"])
         self.cli("discard", self.folder, self.pid)
         self.assertFalse(self.wt.exists())
@@ -193,6 +193,7 @@ class ImproveTests(ImproveCase):
 
     def test_role_gate(self):
         self.create()
+        self.cfg["review_policy"] = "cross_family"
         self.cfg["roles"].update(executor="codex_script", reviewer="codex_exec")
         with self.assertRaisesRegex(ValueError, "家族"):
             self.execute()

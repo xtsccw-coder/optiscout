@@ -1,10 +1,4 @@
-"""零配置本机环境自动探测与默认 config.local.json 生成。
-
-严格区分“探测到工具”与“允许自动选用”：
-- 默认自动配置仅允许选用 `codex_exec` 与 `antigravity`；
-- `claude` 与 `magpie` 仅做存在/监听探测提示，默认绝不自动写入角色分工（避免消耗 Claude 额度或误走本地网关）；
-- 仅做文件存在性检查、Google LLC 签名校验与本机监听端口表只读查询，绝不触碰凭据、绝不执行 claude、绝不联网。
-"""
+"""仅探测本机命令，不联网、不读取凭据。网关需用户显式配置。"""
 from __future__ import annotations
 
 import json
@@ -17,10 +11,10 @@ from .common import ROOT, VERSION, check_path, local_config_path, save
 from .privacy import redact
 from .winutil import find_codex, listening
 
-AUTO_SELECT_PRIORITY = ("codex_exec", "antigravity")
-DETECT_ONLY_BACKENDS = ("claude", "magpie")
+AUTO_SELECT_PRIORITY = ("codex_exec", "claude", "gemini")
+DETECT_ONLY_BACKENDS = ("antigravity", "claude", "magpie")
 MISSING_GUIDE = (
-    "未探测到允许自动选用的本机后端（Codex CLI 或通过签名的 Antigravity agy.exe）。"
+    "未探测到允许自动选用的本机后端（Codex、Claude Code 或 Gemini CLI）。"
     "请安装其中任一工具后运行 `optiscout init`，或手动编辑 config.local.json 显式配置其他后端；"
     "也可直接加 `--offline` 体验离线演示。"
 )
@@ -75,12 +69,10 @@ def find_gh() -> str:
 
 
 def antigravity_stamp_path() -> str:
-    if (Path.home() / ".gosanke").is_dir():
-        return "~/.gosanke/antigravity-last-call.txt"
     return "~/.optiscout/antigravity-last-call.txt"
 
 
-def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425) -> dict:
+def detect_environment(*, check_signature: bool = True, magpie_port: int | None = None) -> dict:
     codex_exe = find_codex()
     agy_exe = find_agy()
     agy_signed = bool(agy_exe and check_signature and google_signed(agy_exe))
@@ -93,7 +85,8 @@ def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425)
     else:
         agy_info = "找到 agy.exe 但未通过 Google LLC 签名校验"
     claude_exe = find_claude()
-    magpie_online = listening("127.0.0.1", magpie_port)
+    magpie_online = bool(magpie_port and listening("127.0.0.1", magpie_port))
+    gemini_exe = shutil.which("gemini")
     gh_exe = find_gh()
     return {
         "codex_exec": {
@@ -104,7 +97,7 @@ def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425)
         },
         "antigravity": {
             "available": bool(agy_exe and agy_signed),
-            "auto_selectable": True,
+            "auto_selectable": False,
             "exe": agy_exe,
             "signed": agy_signed,
             "stamp_file": antigravity_stamp_path(),
@@ -112,11 +105,13 @@ def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425)
         },
         "claude": {
             "available": bool(claude_exe),
-            "auto_selectable": False,
+            "auto_selectable": True,
             "exe": claude_exe,
-            "info": "已探测到 claude（默认不自动选用，需手动配置）" if claude_exe else "未找到 claude",
+            "info": "已找到 Claude Code" if claude_exe else "未找到 claude",
         },
-        "magpie": {
+        "gemini": {"available": bool(gemini_exe), "auto_selectable": True,
+                   "exe": gemini_exe or "", "info": "已找到 Gemini CLI" if gemini_exe else "未找到 Gemini CLI"},
+        **({"magpie": {
             "available": bool(magpie_online),
             "auto_selectable": False,
             "base_url": f"http://127.0.0.1:{magpie_port}",
@@ -125,7 +120,7 @@ def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425)
                 if magpie_online
                 else f"本机端口 {magpie_port} 未监听"
             ),
-        },
+        }} if magpie_port else {}),
         "gh": {
             "available": bool(gh_exe),
             "auto_selectable": False,
@@ -136,19 +131,9 @@ def detect_environment(*, check_signature: bool = True, magpie_port: int = 3425)
 
 
 def _pick_roles(selectable: list[str]) -> dict[str, str]:
-    avail = set(selectable)
-    if {"codex_exec", "antigravity"} <= avail:
-        primary, secondary = "codex_exec", "antigravity"
-    else:
-        primary = secondary = selectable[0]
-    return {
-        "analyst": primary,
-        "scout": secondary,
-        "judge": secondary,
-        "planner": primary,
-        "executor": primary,
-        "reviewer": secondary,
-    }
+    primary = selectable[0]
+    return {"scout_analyst": primary, "fixer": primary,
+            "reviewer": selectable[1] if len(selectable) > 1 else primary}
 
 
 def build_local_config(detected: dict) -> tuple[dict | None, dict]:
@@ -157,9 +142,9 @@ def build_local_config(detected: dict) -> tuple[dict | None, dict]:
         for name in AUTO_SELECT_PRIORITY
         if detected.get(name, {}).get("available") and detected.get(name, {}).get("auto_selectable", True)
     ]
-    detected_only = [name for name in DETECT_ONLY_BACKENDS if detected.get(name, {}).get("available")]
+    detected_only = [name for name in DETECT_ONLY_BACKENDS if detected.get(name, {}).get("available") and name not in selectable]
     if not selectable:
-        extra = f"（另探测到 {'、'.join(detected_only)}，但默认不自动选用以避免意外消耗额度）" if detected_only else ""
+        extra = f"（另探测到 {'、'.join(detected_only)}，但需手动启用）" if detected_only else ""
         return None, {
             "available": [],
             "detected_only": detected_only,
@@ -169,17 +154,15 @@ def build_local_config(detected: dict) -> tuple[dict | None, dict]:
         }
     roles = _pick_roles(selectable)
     backends: dict[str, dict] = {}
-    if detected.get("codex_exec", {}).get("available"):
-        backends["codex_exec"] = {"exe": "auto", "sandbox": "danger-full-access"}
-    if detected.get("antigravity", {}).get("available"):
-        backends["antigravity"] = {
-            "exe": portable_path(detected["antigravity"]["exe"]),
-            "stamp_file": detected["antigravity"]["stamp_file"],
-        }
+    for name in dict.fromkeys(roles.values()):
+        if name == "codex_exec":
+            backends[name] = {"exe": "auto", "sandbox": "workspace-write"}
+        else:
+            backends[name] = {"exe": portable_path(detected[name]["exe"])}
 
     patch = {"roles": roles, "backends": backends}
     summary = (
-        f"分析={roles['analyst']}，侦察/评审={roles['judge']}"
+        f"体检和试改={roles['fixer']}，复核={roles['reviewer']}"
         + ("" if detected.get("gh", {}).get("available") else "（未装 gh，将走 GitHub 匿名接口）")
     )
     return patch, {

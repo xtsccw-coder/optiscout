@@ -232,7 +232,7 @@ def test_empty():
         _, note = benchmark.generate(spec, target)
         self.assertIn("首个参数有 0 项", note)
         self.assertIn("最多 2000 项", note)
-        self.assertIn("不计时", note)
+        self.assertIn("也参与计时", note)
         data = dict(samples_ms=[1, 2, 2, 3, 4, 4, 999], ms=3, loops=2)
         measured = benchmark.timing_result(json.dumps(data))
         self.assertEqual((measured["value"], measured["mad_ms"]), (3, 1))

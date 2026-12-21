@@ -1,0 +1,6 @@
+性能任务优先使用可重复的操作次数等确定性指标。若适合用 Python 纯函数耗时，且 timing_targets 含对应函数，可改为只给 python_benchmark（不再给 metric），由工具生成测量命令。格式示例 {"module":"main","function":"unique","cases":[{"args":[[3,2,3,1]],"repeat":500,"expected":[3,2,1]},{"args":[[]],"expected":[]}]}。只测属于证据的顶层同步函数，严格依据实际契约给 2 至 6 组不同输入和期望输出。只有第一组参与计时，其余仅核对答案。目标为大规模性能时，把能代表该负载的大输入放第一组，小样例和空输入用于边界检查。禁止用小样例的计时推断大规模收益。repeat 可选，只能是 1 至 10000 的整数，表示将第一个列表或字符串参数重复若干遍后再传入，展开后最多 100000 项。大规模有序列表可用单元素列表重复 10000 次，重复后仍须符合函数契约。每组最多 8 个位置参数，单个列表或文本原长最多 256，所有样例的紧凑字面量合计最多 3500 个字符。仅支持数字、简单文本、布尔、空值和列表。禁止用于有副作用、修改输入、依赖缓存或外部环境的函数。没有依据时请省略两种指标并在 measurement_reason 写明原因，不得猜测预期输出。
+是否核对原版行为与是否测速是两个独立决定。measurement_reason 只说明为何不测速，verify_commands 也不能代替原版对照。只要 comparison_cases 大于 0 且 timing_targets 或 comparison_targets 非空，请按以下规则选一项。
+1. 已提供 python_benchmark 时，工具自动生成原版对照，不再给 python_compare 或 comparison_reason。
+2. 对契约明确、无副作用、能反复调用并安全改变输入的纯函数，必须提供 python_compare，尤其是只换标准库、不测速的任务。即使已有自定义 metric 也要提供。例如 {"python_compare":{"module":"main","function":"unique","inputs":[[[1,2,1]],[[]]]}}。只选上述目标中的函数，inputs 是 2 至 6 组不同的位置参数数组，使用简单字面量，尽量包含普通情况、重复项和边界。工具将在批准后改变数值、长度和重复项。
+3. 若无法确定契约、无法安全改变输入，或会写文件、修改参数、访问网络、依赖全局状态，则不提供 python_benchmark 或 python_compare。用 comparison_reason 写明具体原因，在人工验收里说明替代检查。
+当 comparison_cases 为 0 时不提供 python_compare。禁止自行指定 comparison 或 sampling 字段。

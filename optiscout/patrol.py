@@ -196,7 +196,8 @@ def _affected(candidates, packages, manifests, source):
         if not _open(c):
             continue
         paths = {loc.rpartition(":")[0] for loc in c["locations"]}
-        if any(Path(path).is_relative_to(Path(m).parent) for m in manifests for path in paths):
+        if any(Path(m).parent != Path(".") and Path(path).is_relative_to(Path(m).parent)
+               for m in manifests for path in paths):
             nearby.add(key)
         text = " ".join([c["title"], *c.get("search_hints", []),
                          *(source.get(path, "") for path in paths),
@@ -204,7 +205,11 @@ def _affected(candidates, packages, manifests, source):
         text = text.casefold().replace("-", "_")
         if paths.intersection(manifests) or (match and match.search(text)):
             direct.add(key)
-    return direct or nearby or {key for key, c in candidates.items() if _open(c)}
+    if direct or nearby:
+        return direct or nearby
+    if packages and all(Path(m).parent == Path(".") for m in manifests):
+        return set()
+    return {key for key, c in candidates.items() if _open(c)}
 
 
 def _incremental(pipe, state, p, source, delta):

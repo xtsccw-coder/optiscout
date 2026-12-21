@@ -4,11 +4,11 @@
 
 先找出值得改的代码，再查标准库、现成库和同类项目，最后给出带出处的中文建议。完整侦察按 `scan → scout → report` 运行。之后可以定期巡逻，也可以让模型在独立副本里试改。**只有你运行 adopt，改动才会进入当前分支。工具不会推送。**
 
-**权限提醒**　Codex 和 agy 默认使用完全权限。分析员在目标项目内只读浏览，程序对每次调用前后的目标目录做哈希和 Git 状态比较。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
+**权限提醒**　只读角色使用无写工具或只读沙箱。执行者只在独立工作树中获得写权限，程序仍会检查目标和运行目录的变化。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
 
 ## Windows 桌面版
 
-[下载安装包](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.8/optiscout-setup-x64.msi) · [下载免安装版](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.8/optiscout-windows-x64.zip)
+[下载安装包](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.0/optiscout-setup-x64.msi) · [下载免安装版](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.0/optiscout-windows-x64.zip)
 
 适用于 Windows 10 / 11 x64，内置 Python。窗口需要 Microsoft Edge WebView2 运行时。安装包只安装到当前用户，提供开始菜单入口，桌面快捷方式可选。免安装版请完整解压，再双击 **Optiscout.exe**，保留旁边的 `app` 文件夹。两个版本均未做代码签名。
 
@@ -18,9 +18,17 @@
 
 点「新建检查」可以换项目。桌面版配置在 `%USERPROFILE%\.optiscout\config.local.json`，默认记录在同目录的 `runs`，卸载不会删除它们。源码目录中的配置不会自动复制。高级操作仍需命令行，从程序目录打开 PowerShell，将复制的命令开头的 `optiscout` 改成 `.\app\optiscout.cmd`，例如 `.\app\optiscout.cmd doctor`。试改和采纳需要 Git。
 
+## v0.2 后端和桌面操作
+
+v0.2 增加三类标准 HTTP 模型通道。`openai_compat` 兼容 OpenAI、DeepSeek、通义、智谱、Moonshot、OpenRouter、Ollama 和 LM Studio，另有 `anthropic_api` 与 `gemini_api`。API 密钥优先放在 `%USERPROFILE%\.optiscout\credentials`，不会写入运行记录、报告或调用日志。
+
+桌面版的 `/api/v2` 接口只在原生窗口会话中启用，需要一次性会话令牌。普通浏览器打开面板仍然只有 GET/HEAD 只读接口。联网分析、生成试改方案和应用改动都需要确认。Git 项目使用独立 worktree。普通文件夹只支持已批准的 UTF-8 文本替换，应用前自动备份，支持回滚。
+
+常用目标可以写成 `audit`、`libs` 或 `speed`。性能目标只有在同时使用 `--baseline` 和明确测速命令时才会执行命令，例如 `optiscout run . --goal speed --baseline --profile-cmd "python bench.py"`。
+
 ## 从源码运行和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.8 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.8/optiscout-0.1.8.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.2.0 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.0/optiscout-0.2.0.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -191,14 +199,14 @@ python -B -m optiscout improve "运行目录" 001-C02
 | `codex_script` | 本机可选。配置 `exe`、`task_script`、`via`，由本机脚本处理线路和默认速度档 |
 | `antigravity` | 默认查词、评审和复核者。仅支持能核验 Google LLC 签名的 Windows 官方 agy.exe |
 | `claude` | 可选，清理继承的会话变量，排除用户级设置 |
-| `magpie` | 必须显式配置回环地址 `base_url` 和 `model`，例如 `pick:deepseek,kimi`。每次现查并排除禁用渠道。需要固定渠道时请填完整模型名。`workbuddy/deepseek-v4.1-flash` 与 `workbuddy-ai/deepseek-v4.1-flash` 是两个不同模型，不能混用。配置 `effort` 后通过 `/v1/responses` 传递请求档位，默认输出上限为 32000 个 token，思考较长时可在 `backends.magpie.max_output_tokens` 中调整。不支持时不自动降档重试。未配置档位时沿用 `/v1/messages` |
+| `magpie` | 可选本地网关。配置回环地址、完整模型名和可选思考档位。密钥和模型名不会写入运行记录。 |
 | `fake` | [离线样例](tests/fixtures/fake.json) 展示固定应答、按编号应答及模拟搜索数据 |
 
-默认角色由 `roles` 指定，名称是 `analyst`、`scout`、`judge`、`planner`、`executor`、`reviewer`。到 improve 执行前才校验执行者与复核者必须来自不同家族。`compare` 任务交给 judge，`web` 任务交给 scout。可通过 `backends.<后端>.roles.<角色>` 或顶层 `role_options.<角色>` 按角色覆盖 `model`、`effort` 和 Magpie 的 `max_output_tokens`（默认 `antigravity` 对 `scout` 使用 `Gemini 4 Neon (High)`，对 `compare` 和 `judge` 使用 `Gemini 4 Neon (XHigh)`）。可在 `search.providers` 启用模型网页搜索，在 `search.code` 启用可选的 GitHub 代码检索。
+默认角色分成 `scout_analyst`、`fixer` 和 `reviewer`。旧角色名仍可读取历史配置。默认允许同一模型家族做独立复核。将 `review_policy` 设为 `cross_family` 后，执行者与复核者必须来自不同家族。可通过 `role_options` 按角色覆盖模型和思考档位。
 
 ## 安全边界
 
-- 检索前用本地词表 `optiscout/vocab_data.json` 过滤查询。只允许公开技术词和各段均为公开词的下划线或点号标识符。净化后信息不足或过于泛化的查询不会外发。当前用户名、主机名、目录名、远端仓库名称和 `private_terms` 优先拦截。可将确认公开的英文技术词加入 `public_terms`。查不到冷门词时先看本地的 `queries.json`。正常使用无须更新词表，手动运行 `tools/build_vocab.py` 会联网获取公开包名。
+- 检索前会做黑名单脱敏，拦截密钥、Webhook、路径、邮箱、IP、当前用户名、主机名、远端仓库名称和 `private_terms`。常见技术词直接保留，仍会拒绝无法确认公开的项目内部名称。查询原文只留在本地 `queries.json`。
 - 仓库文本、外部描述和模型答卷都是不可信数据。不会克隆、下载或运行外部项目。普通参考链接须命中本次候选结果，标准库限已知官方文档站点。GPL/AGPL 只借思路，许可结论还需人工确认。
 - agy 每次实际启动前检查签名，用命名互斥量串行，两次调用之间至少留 10 秒。不读取其用户数据、不抽取凭据、保留系统网络代理设置。magpie 禁用 Gemini、Google、Antigravity、Vertex、auto/ 和 openai/ 渠道。
 - 报告和日志对疑似密钥做遮蔽。**运行目录仍属于敏感材料**，可能包含私有源码、查询原文和模型原始输出。请保存在受控位置，勿直接发布。技术词过滤只管公开检索，不能阻止授权的模型服务看到输入，也不能证明模型自带搜索工具完全遵循提示词。

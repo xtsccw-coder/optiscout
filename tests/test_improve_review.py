@@ -339,7 +339,7 @@ class BackendTests(ImproveCase):
     def test_agy_write_prompt(self):
         cmd, _ = self.capture("antigravity")
         self.assertIn("编辑", cmd[cmd.index("-p") + 1])
-        self.assertIn("--dangerously-skip-permissions", cmd)
+        self.assertNotIn("--dangerously-skip-permissions", cmd)
         readonly, _ = self.capture("antigravity", "read")
         self.assertIn("不修改文件", readonly[readonly.index("-p") + 1])
 
@@ -347,7 +347,7 @@ class BackendTests(ImproveCase):
         self.create()
         for name in ("magpie", "codex_exec", "codex_script"):
             self.cfg["roles"].update(executor=name, reviewer="antigravity")
-            self.cfg["backends"][name]["sandbox"] = "read-only"
+            self.cfg["backends"].setdefault(name, {})["sandbox"] = "read-only"
             with self.assertRaisesRegex(ValueError, "写入"):
                 self.execute()
             self.assertFalse(self.wt.exists())
@@ -372,6 +372,7 @@ class BackendTests(ImproveCase):
         self.assertTrue(all("DoNotShow123" not in f.read_text("utf8") for f in files))
 
     def test_model_family_aliases(self):
+        self.cfg["review_policy"] = "cross_family"
         self.cfg["roles"].update(executor="codex_exec", reviewer="antigravity")
         for a, b in (("o1", "o3-mini"), ("o4-mini", "gpt-6"), ("sonnet", "opus"), ("haiku", "claude-4"),
                      ("Qwen-3", "qwq"), ("llama3", "llama4"), ("mixtral", "mistral"), ("glm-5", "chatglm")):
@@ -438,7 +439,7 @@ class DeliveryTests(ImproveCase):
                 with patch.object(Backend, "call", self.fake):
                     s = self.cli("improve", *args)["data"]
                 self.assertEqual(s["status"], "done")
-                self.assertIn("不影响已合并的代码", self.cli("adopt", *args)["data"]["summary"])
+                self.assertIn("不影响已合并的代码", self.cli("adopt", *args, "--keep-worktree")["data"]["summary"])
                 self.assertEqual((self.target / "other.txt").read_text(encoding="utf8"), mode)
                 self.cli("discard", *args)
                 self.assertFalse(self.wt.exists())

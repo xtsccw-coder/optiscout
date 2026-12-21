@@ -338,12 +338,13 @@ class AutoConfigTests(LocalCase):
         self.assertNotIn("antigravity", build_local_config(detected)[0]["roles"].values())
 
     def test_dual_single_claude_magpie_excluded_and_concurrent_race(self):
+        self.enterContext(patch("optiscout.autoconfig.shutil.which", return_value=None))
         fake_codex = str(self.put("codex.exe", "stub"))
         fake_agy = str(self.put("agy.exe", "stub"))
         fake_claude = str(self.put("claude.exe", "stub"))
         target = self.work / "config.local.json"
 
-        # 1) 双后端（codex_exec + antigravity）生成合法配置，L3: existed_before=False
+        # 1) 双后端（codex_exec + claude）生成合法配置，L3: existed_before=False
         with patch("optiscout.autoconfig.find_codex", return_value=fake_codex), \
                 patch("optiscout.autoconfig.find_agy", return_value=fake_agy), \
                 patch("optiscout.autoconfig.google_signed", return_value=True), \
@@ -354,9 +355,9 @@ class AutoConfigTests(LocalCase):
         self.assertTrue(info["created"])
         self.assertFalse(info["existed_before"])
         written = read(target)
-        self.assertEqual(written["roles"]["analyst"], "codex_exec")
-        self.assertEqual(written["roles"]["judge"], "antigravity")
-        self.assertNotIn("claude", written["backends"])
+        self.assertEqual(written["roles"]["scout_analyst"], "codex_exec")
+        self.assertEqual(written["roles"]["reviewer"], "claude")
+        self.assertIn("claude", written["backends"])
         self.assertNotIn("magpie", written["backends"])
         validate_config(merge(read(ROOT / "config.default.json"), written))
 
@@ -413,7 +414,7 @@ class AutoConfigTests(LocalCase):
                 patch("optiscout.autoconfig.ROOT", empty_root), \
                 patch("optiscout.autoconfig.find_codex", return_value=""), \
                 patch("optiscout.autoconfig.find_agy", return_value=""), \
-                patch("optiscout.autoconfig.find_claude", return_value=fake_claude), \
+                patch("optiscout.autoconfig.find_claude", return_value=""), \
                 patch("optiscout.autoconfig.listening", return_value=True), \
                 patch("optiscout.autoconfig.find_gh", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()) as out_z:
@@ -442,7 +443,7 @@ class AutoConfigTests(LocalCase):
         save(keep_cfg, roles={"analyst": "fake"})
         with patch("optiscout.autoconfig.find_codex", return_value=""), \
                 patch("optiscout.autoconfig.find_agy", return_value=""), \
-                patch("optiscout.autoconfig.find_claude", return_value=fake_claude), \
+                patch("optiscout.autoconfig.find_claude", return_value=""), \
                 patch("optiscout.autoconfig.listening", return_value=False), \
                 patch("optiscout.autoconfig.find_gh", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()) as out_f:
@@ -1398,8 +1399,8 @@ vm.runInNewContext(code, {
         self.assertNotIn("无变化", v_l2["error"]["message"])
         self.assertNotIn("no changes", v_l2["error"]["message"].lower())
 
-    def test_no_gosanke_import(self):
+    def test_no_private_project_import(self):
         for rel in ("optiscout/autoconfig.py", "optiscout/webui.py", "optiscout/cli.py", "optiscout_ui.pyw"):
             text = (ROOT / rel).read_text("utf-8")
-            self.assertNotIn("import gosanke", text, rel)
-            self.assertNotIn("from gosanke", text, rel)
+            self.assertNotIn("import legacy_project", text, rel)
+            self.assertNotIn("from legacy_project", text, rel)

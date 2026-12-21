@@ -285,8 +285,18 @@ def _script_configs(runner, args):
 
 def _entries(args, depth=0):
     """逐个给出可能的入口和它是否也可能是测试发现目录。只作静态检查。"""
+    if not args or depth > 6:
+        return
     runner = ntpath.basename(args[0]).lower().removesuffix(".exe").removesuffix(".cmd")
     rest = args[1:]
+    if runner in ("env", "npx") or re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", args[0]):
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        yield from _entries(rest, depth + 1)
+        return
+    if runner in ("uv", "poetry") and rest and rest[0] == "run":
+        yield from _entries(rest[1:], depth + 1)
+        return
     if re.fullmatch(r"(?:pythonw?|py|pypy)(?:\d+(?:\.\d+)*)?", runner):
         mode, entry, rest = _python_entry(rest)
         if not entry:
@@ -356,9 +366,15 @@ _DISCOVERED = re.compile(r"test[^\\/]*\.py|[^\\/]*_test\.py", re.I)
 _UNITTEST_VALUED = {"-k", "-s", "-p", "-t", "--start-directory", "--pattern", "--top-level-directory"}
 
 
-def measurement_issues(doc):
+def measurement_issues(doc, root=None):
     scope = sorted({PureWindowsPath(name) for key in ("allowed_scope", "files", "allow_delete")
                     for name in doc.get(key, [])})
+    additional = []
+    if root is not None:
+        # A writable directory can also receive a *new* test hook after approval.
+        for name in doc.get("allowed_scope", []):
+            if _path(root, name).is_dir() or name.endswith(("/", "\\")):
+                additional.extend(PureWindowsPath(name) / leaf for leaf in ("conftest.py", "test_optiscout.py"))
     seen = set()
     for kind, command in plan_commands(doc):
         for args in _command_parts(command):
@@ -366,7 +382,8 @@ def measurement_issues(doc):
                 auto = isinstance(value, re.Pattern)
                 if auto:
                     # 命令里没写出这个文件，按文件名在范围里找测试运行器会自动加载的那些。
-                    hit = next((item for item in scope if value.fullmatch(item.name)), None)
+                    candidates = scope if kind == "验证" else scope + additional
+                    hit = next((item for item in candidates if value.fullmatch(item.name)), None)
                 else:
                     path = PureWindowsPath(ntpath.normpath(value))
                     if path.anchor or ".." in path.parts:
@@ -429,7 +446,7 @@ def _validate(obj, root, *, check_measurements=True):
             raise ValueError("计划文件超出允许范围或指向目录")
     if check_measurements:
         warnings = []
-        for kind, message in measurement_issues(obj):
+        for kind, message in measurement_issues(obj, root):
             if kind != "验证":
                 raise MeasurementConflict(message)
             warnings.append(message)
@@ -680,6 +697,9 @@ def plan(run_dir, *, only=None, from_patrol=None, cfg=None, offline=False, dry_r
     pipeline = Pipeline(opts, cfg)
     pipeline.state["current_stage"] = "plan"
     data = safe_data(dict(candidate=candidate, card=card, change=change, refs=refs))
+    profile_data = optional(folder / "profile.json") or {}
+    if profile_data.get("goal") == "speed":
+        data["baseline"] = profile_data.get("baseline", [])
     timing_targets = comparison_targets = None
     comparison_limit = cfg["improve"].get("comparison_cases", differential.DEFAULT_LIMIT)
     if candidate.get("category") in ("performance", "reinvented_wheel"):

@@ -92,7 +92,10 @@ def main():
     # 项目打印的信息不属于对照结果。限制输出只包含摘要和可安全展示的小数字。
     with open(os.devnull, "w", encoding="utf8") as sink, \
             contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-        sys.path.insert(0, ".")
+        # Project imports must not receive the collector's __main__ namespace.
+        import types
+        sys.modules["__main__"] = types.ModuleType("__main__")
+        sys.path[:0] = [".", "src"]
         mod = importlib.import_module(module)
         if Path(mod.__file__).resolve() != Path(module.replace(".", "/") + ".py").resolve():
             raise ValueError

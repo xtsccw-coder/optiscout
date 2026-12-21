@@ -109,7 +109,7 @@ class Live2FixTests(ImproveCase):
         wt_path = ev_before["worktree"]
         self.assertTrue(wt_path)
 
-        adopt_out, _ = self.terminal("adopt", self.folder, self.pid)
+        adopt_out, _ = self.terminal("adopt", self.folder, self.pid, "--keep-worktree")
         self.assertEqual(head(self.target), ev_before["final_commit"])
         self.assertIn("清理工作树（不影响已合并代码）", adopt_out)
         self.assertNotIn("放弃并清理", adopt_out)
@@ -186,7 +186,7 @@ class Live2FixTests(ImproveCase):
         self.assertIn("人工验收：", imp_out)
         self.assertIn("确认入口输出格式与既有调用方一致", imp_out)
 
-        adopt_out, _ = self.terminal("adopt", self.folder, self.pid)
+        adopt_out, _ = self.terminal("adopt", self.folder, self.pid, "--keep-worktree")
         adopt_lines = [line for line in adopt_out.splitlines() if line.strip()]
         self.assertLessEqual(len(adopt_lines), 2)
         self.assertNotIn("建议跑一次入口冒烟", adopt_out)

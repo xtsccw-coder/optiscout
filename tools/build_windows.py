@@ -45,9 +45,9 @@ optiscout/vocab_data.json
 MODULES = """
 __init__ __main__ _compare_worker autoconfig backends benchmark budget cli common dependencies desktop
 differential evidence improve patrol pipeline plan privacy records report scan scout search snapshot vocab
-webui winutil worktree
+webui winutil worktree providers edits desktop_api jobs folder_fix profiling job_control
 """.split()
-PROMPTS = "analyst compare executor judge patrol_judge planner reviewer scout web".split()
+PROMPTS = "analyst compare executor judge patrol_judge planner planner_measurement reviewer scout web".split()
 
 
 def package(cache, name):

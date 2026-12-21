@@ -600,6 +600,7 @@ def scout(profile, candidates, search, model, source, cfg, *, limit, only,
     languages = set(profile["languages"])
     providers = [name for name in cfg["providers"]
                  if (name != "pypi" or "Python" in languages) and
+                 (name != "crates" or "Rust" in languages) and (name != "go" or "Go" in languages) and
                  (name != "npm" or languages.intersection({"JavaScript", "TypeScript", "Vue"}))]
     non_secret = [c for c in candidates if not is_secret(c)]
     proj_hints = project_hints(profile, cfg, non_secret)

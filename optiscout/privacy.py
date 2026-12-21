@@ -10,6 +10,12 @@ from .vocab import CORE_TECH, GENERIC_CANDIDATE_WORDS, GENERIC_PROJECT_WORDS, TE
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.I)
 SECRET_PARTS = frozenset({"token", "secret", "password", "passwd", "bearer", "api_key", "api-key",
                           "credential", "credentials"})
+# Known public package and protocol names. Unknown project identifiers stay local.
+PUBLIC_PACKAGES = frozenset("""
+ffmpeg webview2 wal egui kv sync.pool sqlite3 hnswlib zig tokio vite vitest serde rayon
+pydantic svelte protobuf gradio cmake ziglang uvloop asyncio httpx rustls polars wasm opencv
+xgboost pprof sqlite-wal prefetch zstd jemalloc webgpu duckdb huggingface onnxruntime
+""".split())
 COMPOUND_IDENT = re.compile(r"^[a-z0-9]+(?:[._][a-z0-9]+)+$")
 DOTTED_BLOCKED_SUFFIXES = frozenset("""
 local internal localhost lan corp home com org net edu gov mil int cn co io dev app ai me uk de fr jp ru
@@ -20,6 +26,10 @@ md toml json yaml yml xml csv txt log env ini cfg conf pem key db sqlite sqlite3
 
 SECRET_RULES: list[tuple[str, re.Pattern]] = [
     ("github_token", re.compile(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}")),
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9_-]{8,}")),
+    ("google_oauth", re.compile(r"\bya29\.[A-Za-z0-9._-]{8,}")),
+    ("stripe_key", re.compile(r"\b[rs]k_live_[A-Za-z0-9_-]{8,}")),
+    ("webhook_url", re.compile(r"https?://(?:hooks\.(?:slack|discord)\.com|(?:discord|discordapp)\.com/api/webhooks)/[^\s]+", re.I)),
     ("openai_key", re.compile(r"sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}")),
     ("slack_token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{20,}")),
@@ -125,7 +135,7 @@ def valid_url(url):
 
 class Sanitizer:
     def __init__(self, root, cfg, remotes=()):
-        self.allowed = TECH | {x.casefold() for x in cfg.get("public_terms", [])}
+        self.allowed = TECH | PUBLIC_PACKAGES | {x.casefold() for x in cfg.get("public_terms", [])}
         self.explicit_private = {x.casefold() for x in cfg.get("private_terms", []) if x}
         self.inferred_exact = {str(root).replace("\\", "/").rstrip("/").split("/")[-1].casefold(),
                                getpass.getuser().casefold(), socket.gethostname().casefold()}
@@ -134,7 +144,7 @@ class Sanitizer:
 
         def parts(words):
             return {part for term in words for part in [term, *re.findall("[a-z0-9]+", term)]
-                    if len(part) >= 2 and part not in CORE_TECH and part not in HOST_WORDS}
+                    if len(part) >= 2 and part not in CORE_TECH and part not in PUBLIC_PACKAGES and part not in HOST_WORDS}
         self.inferred_substr = parts(self.inferred_exact)
         self.explicit_private.update(parts(self.explicit_private))
         self.private_pieces = self.explicit_private | (self.inferred_exact - CORE_TECH)

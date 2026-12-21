@@ -138,7 +138,7 @@ def safe_tree(root, *, unlink=False):
         raise Tamper("无法安全检查工作树，已停止并保留现场：" + redact(detail)) from exc
 
 
-def strict_snapshot(root, exclude=None):
+def strict_snapshot(root, exclude=None, *, metadata_only=False, protected=()):
     """写入阶段也检查忽略文件、Git 元数据、权限和链接本身，不跟随链接。"""
     root = fs_path(root)
     files = {}
@@ -152,15 +152,19 @@ def strict_snapshot(root, exclude=None):
             name += "/"
             value = ("dir", mode)
         elif stat.S_ISREG(mode):
-            with path.open("rb") as stream:
-                value = (mode, info.st_nlink, hashlib.file_digest(stream, "sha256").hexdigest())
+            if metadata_only and name not in protected and not (
+                    name.startswith(".git/") and not name.startswith(".git/objects/")):
+                value = (mode, info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+            else:
+                with path.open("rb") as stream:
+                    value = (mode, info.st_nlink, hashlib.file_digest(stream, "sha256").hexdigest())
         else:
             value = ("special", mode)
         files[name] = value
     return {"git_status": None, "files": files}
 
 
-def snapshot_target(root: Path, exclude: Path | None = None) -> dict:
+def snapshot_target(root: Path, exclude: Path | None = None, *, metadata_only=False) -> dict:
     root = check_path(Path(root).resolve())
     exclude = Path(exclude).resolve() if exclude else None
     if not root.is_dir():
@@ -185,6 +189,10 @@ def snapshot_target(root: Path, exclude: Path | None = None) -> dict:
         for name in names:
             path = parent / name
             if name.lower() == ".git" or path.is_symlink() or not path.is_file():
+                continue
+            if metadata_only:
+                info = path.stat()
+                files[path.relative_to(root).as_posix()] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
                 continue
             with path.open("rb") as stream:
                 size = os.fstat(stream.fileno()).st_size

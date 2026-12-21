@@ -358,7 +358,7 @@ class ContractReview(LocalCase):
 
     def test_public_files(self):
         defaults = read(ROOT / "config.default.json")
-        self.assertEqual(defaults["backends"]["codex_script"]["via"], "direct")
+        self.assertNotIn("codex_script", defaults["backends"])
         paths = [ROOT / name for name in ("config.default.json", "README.md", "optiscout.py", "optiscout.cmd")]
         for folder in ("docs", "tests", "prompts", "optiscout"):
             paths.extend(p for p in (ROOT / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts)

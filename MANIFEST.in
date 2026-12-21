@@ -1,0 +1,4 @@
+include config.default.json build_resources.py NOTICE
+recursive-include prompts *.md
+recursive-include optiscout/static *
+include optiscout/vocab_data.json

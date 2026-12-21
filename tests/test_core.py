@@ -25,6 +25,7 @@ class LocalCase(unittest.TestCase):
         # 避免把同一位置的长、短路径误判为越界或工作目录发生了改变。
         self.work = Path(directory.name).resolve()
         self.cfg = config(FIX / "fake.json")
+        self.cfg["record_root"] = str(self.work / "runs")
 
     def put(self, rel, text):
         file = self.work / rel
@@ -372,6 +373,8 @@ class PrivacyTests(LocalCase):
         self.assertEqual(c["record_root"], "~/.optiscout/runs")
         save(path, roles={"reviewer": "codex_script"})
         same = config(path)
+        self.assertEqual(validate_improve_roles(same), "same_family_independent")
+        same["review_policy"] = "cross_family"
         with self.assertRaises(ValueError):
             validate_improve_roles(same)
         same["roles"].update(executor="fake", reviewer="fake")

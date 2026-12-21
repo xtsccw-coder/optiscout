@@ -24,7 +24,7 @@ from .winutil import expand
 COMMANDS = ("doctor", "history", "init", "web", "run", "scan", "scout", "report", "probe", "plan", "improve",
             "patrol", "dismiss", "approve", "reject", "adopt", "discard")
 VALUE_FLAGS = {"--config", "--run-dir", "--only", "--max-candidates", "--test", "--bench", "--timeout", "--port", "--run",
-               "--from-patrol", "--max-calls", "--max-input-chars", "--project", "--limit", "--status", "--kind"}
+               "--goal", "--profile-cmd", "--from-patrol", "--max-calls", "--max-input-chars", "--project", "--limit", "--status", "--kind"}
 STAGE_META = {"patrol": (1, 1, "巡逻"), "scan": (1, 3, "扫描项目"), "scout": (2, 3, "查找参考"), "report": (3, 3, "生成报告"), "probe": (1, 1, "试查参考")}
 ROLE_LABELS = {"planner": "方案员", "patrol_judge": "巡逻评审员", "analyst": "分析员", "scout": "侦察员", "compare": "竞品对比", "judge": "评审员", "web": "网页检索"}
 ROLE_LABELS.update(executor="执行者", reviewer="审查员")
@@ -47,7 +47,9 @@ KNOWN_STATE_HINTS = (
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError("参数错误，请用 --help 查看命令和可选项。")
+        flag = re.search(r"(?<![\w-])--[A-Za-z0-9][\w-]*", message)
+        label = "（" + flag[0] + "）" if flag else ""
+        raise ValueError(f"参数错误{label}，请用 --help 查看命令和可选项。")
 
     def format_help(self):
         return (
@@ -71,6 +73,10 @@ def _add_options(target, *, suppress=False, hide_advanced=False):
 
     adv_help = lambda text: argparse.SUPPRESS if hide_advanced else text
     adv = target.add_argument_group(None if hide_advanced else "高级选项", argument_default=default)
+    adv.add_argument("--goal", choices=("audit", "speed", "libs"), default=argparse.SUPPRESS if suppress else "audit",
+                     help=adv_help("优先检查整体质量、性能或现成库"))
+    adv.add_argument("--profile-cmd", help=adv_help("仅在 --goal speed --baseline 时执行这条可信测速命令"))
+    adv.add_argument("--keep-worktree", action="store_true", help=adv_help("采纳后保留独立工作树"))
     adv.add_argument("--only", help=adv_help("只处理指定候选编号"))
     adv.add_argument("--verbose-md", action="store_true", help=adv_help("额外生成中间阶段 Markdown"))
     adv.add_argument("--offline", action="store_true", help=adv_help("只用假模型、假数据或本地缓存，不执行基线"))
@@ -115,7 +121,7 @@ def parser():
                              help="仅输出单个 JSON 对象")
             sub.add_argument("--project", help="按项目目录或项目键筛选")
             sub.add_argument("--kind", choices=("run", "patrol", "probe"), help="只看侦察、巡逻或试查")
-            sub.add_argument("--status", choices=("done", "partial", "failed", "running"), help="按运行状态筛选")
+            sub.add_argument("--status", choices=("done", "partial", "failed", "running", "cancelled"), help="按运行状态筛选")
             sub.add_argument("--limit", type=int, default=10, help="最多显示多少条，默认 10")
             continue
         _add_options(sub, suppress=True, hide_advanced=False)
@@ -142,7 +148,7 @@ def parser():
             sub.add_argument("extra", nargs="?", metavar="理由")
             sub.add_argument("--project", help="目标目录或项目键")
         elif cmd == "probe":
-            sub.add_argument("provider", choices=("github", "pypi", "npm", "web"))
+            sub.add_argument("provider", choices=("github", "pypi", "npm", "web", "crates", "go"))
             sub.add_argument("query", metavar="查询词")
         elif cmd == "web":
             sub.add_argument("--port", type=int, default=8772, help="本地端口，默认 8772，被占用时自动换一个")
@@ -620,7 +626,7 @@ def main(argv=None):
                     and not trailing[0].startswith("-")):
                 args.extra = trailing[0]
             else:
-                raise ValueError("参数错误，请用 --help 查看命令和可选项。")
+                Parser().error(" ".join(trailing))
         command = output["command"] = args.command
         target_arg = getattr(args, "target", None)
         if command in PLAN_ACTIONS:
@@ -765,7 +771,7 @@ def main(argv=None):
                                on_event=None if machine else ProgressPrinter(),
                                max_calls=args.max_calls, max_input_chars=args.max_input_chars)
             elif command == "adopt":
-                data = adopt(args.target, args.plan_id, cfg=cfg)
+                data = adopt(args.target, args.plan_id, cfg=cfg, cleanup=not getattr(args, "keep_worktree", False))
             else:
                 data = discard(args.target, args.plan_id)
             output["data"] = data

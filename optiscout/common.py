@@ -7,11 +7,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+_MODULE = Path(__file__).resolve().parent
+ROOT = _MODULE / "resources" if (_MODULE / "resources/config.default.json").is_file() else _MODULE.parent
 VERSION = 1
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SENSITIVE_DIRS = {".gemini", ".codex", ".claude", ".ssh", ".aws", ".gnupg", ".kube", ".azure"}
 ROLE_FALLBACK = {"compare": "judge", "patrol_judge": "judge", "web": "scout"}
+ROLE_GROUPS = {"analyst": "scout_analyst", "scout": "scout_analyst", "judge": "scout_analyst",
+               "planner": "fixer", "executor": "fixer"}
 ROLE_OVERRIDE_KEYS = {"model", "effort", "max_output_tokens"}
 
 
@@ -43,9 +46,19 @@ def save(path, **fields):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.{time.time_ns()}.tmp")
-    tmp.write_text(json.dumps(dict(fields, schema_version=VERSION), ensure_ascii=False,
-                              indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(json.dumps(dict(fields, schema_version=VERSION), ensure_ascii=False,
+                                  indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        for delay in (0.02, 0.05, 0.12, None):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError:
+                if delay is None or os.name != "nt":
+                    raise
+                time.sleep(delay)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def digest(data):
@@ -95,7 +108,7 @@ def merge(base, patch):
 
 def local_config_path(root):
     """桌面版的配置与安装文件分开，源码版保留原有位置。"""
-    if (root / "desktop.json").is_file():
+    if (root / "desktop.json").is_file() or root == _MODULE / "resources":
         return check_path(Path.home() / ".optiscout" / "config.local.json")
     return root / "config.local.json"
 
@@ -109,6 +122,12 @@ def config(path=None):
         patch_imp = patch.get("improve")
         if isinstance(patch_imp, dict) and "fork_after" in patch_imp and "pivot_after" not in patch_imp:
             cfg["improve"]["pivot_after"] = patch_imp["fork_after"]
+    # Internally retain task names and explicit legacy overrides for old checkpoints.
+    roles = cfg["roles"]
+    for task, group in ROLE_GROUPS.items():
+        roles.setdefault(task, roles.get(group, roles.get(task, "none")))
+    if "codex_script" in roles.values():
+        cfg["backends"].setdefault("codex_script", {"via": "direct", "sandbox": "write"})
     validate_config(cfg)
     return cfg
 
@@ -134,7 +153,7 @@ def _validate_role_overrides(table, label):
 def resolve_role(cfg, role):
     mapped = ROLE_FALLBACK.get(role, role)
     roles = cfg["roles"]
-    name = roles[role] if role in roles else roles[mapped]
+    name = roles.get(role) or roles.get(mapped) or roles[ROLE_GROUPS[mapped]]
     return name, role_config(cfg["backends"].get(name, {}), role, cfg.get("role_options"))
 
 
@@ -148,7 +167,7 @@ def role_config(backend, role, top_roles=None):
     if not isinstance(top_roles, dict):
         top_roles = {}
     for source in (backend_roles, top_roles):
-        for key in ((mapped, role) if mapped != role else (role,)):
+        for key in dict.fromkeys((ROLE_GROUPS.get(mapped, mapped), mapped, role)):
             override = source.get(key)
             if isinstance(override, dict):
                 for field in ROLE_OVERRIDE_KEYS:
@@ -159,6 +178,8 @@ def role_config(backend, role, top_roles=None):
 
 def validate_config(cfg):
     roles = cfg["roles"]
+    if cfg.get("review_policy", "auto") not in ("auto", "cross_family"):
+        raise ValueError("review_policy 必须是 auto 或 cross_family")
     _validate_role_overrides(cfg.get("role_options"), "role_options")
     for bname, bcfg in cfg["backends"].items():
         if isinstance(bcfg, dict):
@@ -167,7 +188,7 @@ def validate_config(cfg):
     if isinstance(magpie_cfg, dict) and "max_output_tokens" in magpie_cfg:
         number(magpie_cfg["max_output_tokens"], "backends.magpie.max_output_tokens", integer=True)
     for name in ("codex_exec", "codex_script"):
-        if cfg["backends"][name].get("sandbox") not in (
+        if name in cfg["backends"] and cfg["backends"][name].get("sandbox", "read") not in (
                 "full", "danger-full-access", "write", "workspace-write", "read", "read-only"):
             raise ValueError(f"{name} 沙箱配置无效，请使用 full、write 或 read")
     for key in ("max_file_bytes", "source_chars", "judge_batch_size"):
@@ -197,8 +218,11 @@ def validate_config(cfg):
             raise ValueError(f"配置 {key} 必须是字符串列表")
     search = cfg["search"]
     if not isinstance(search["providers"], list) or not all(
-            provider in ("github", "pypi", "npm", "web") for provider in search["providers"]):
+            provider in ("github", "pypi", "npm", "web", "crates", "go") for provider in search["providers"]):
         raise ValueError("搜索后端列表无效")
+    for key in ("cache_ttl", "cache_limit"):
+        if key in search:
+            number(search[key], "search." + key, integer=True, zero=key == "cache_ttl")
     for key in ("timeout", "web_timeout"):
         number(search[key], "search." + key)
     number(search["limit"], "search.limit", integer=True)
@@ -206,15 +230,17 @@ def validate_config(cfg):
         number(value, "search.interval." + key, zero=True)
     for role, name in roles.items():
         if name not in cfg["backends"] and not (
-                role in ("scout", "analyst", "judge", "compare", "patrol_judge", "web") and name == "none"):
+                role in ("scout_analyst", "scout", "analyst", "judge", "compare", "patrol_judge", "web") and name == "none"):
             raise ValueError(f"{role} 后端未配置")
 
 
-def validate_improve_roles(cfg: dict, *, allow_fake: bool = False) -> None:
-    roles = cfg["roles"]
-    if allow_fake and roles["executor"] == roles["reviewer"] == "fake":
-        return
+def validate_improve_roles(cfg: dict, *, allow_fake: bool = False) -> str:
     executor, options = resolve_role(cfg, "executor")
+    reviewer, _ = resolve_role(cfg, "reviewer")
+    if "fake" in (executor, reviewer):
+        if allow_fake and executor == reviewer == "fake":
+            return "simulated"
+        raise ValueError("模拟执行者和复核者只能配对离线使用")
     if executor == "magpie" or (executor.startswith("codex_") and options.get("sandbox") in ("read", "read-only")):
         raise ValueError("执行者无法写入文件，请将 executor 换成可写后端或把 Codex 沙箱设为 write")
 
@@ -229,11 +255,14 @@ def validate_improve_roles(cfg: dict, *, allow_fake: bool = False) -> None:
                                ("gemma", r"gemma"), ("minimax", r"minimax")):
             if re.search(pattern, model):
                 return group
-        return name.split("_")[0]
+        return {"gemini": "antigravity", "gemini_api": "antigravity", "anthropic_api": "claude",
+                "openai_compat": "codex"}.get(name, name.split("_")[0])
 
-    if (roles["executor"].split("_")[0] == roles["reviewer"].split("_")[0]
-            or family("executor") == family("reviewer")):
-        raise ValueError("执行者与复核者必须来自不同模型家族")
+    if family("executor") == family("reviewer"):
+        if cfg.get("review_policy") == "cross_family":
+            raise ValueError("执行者与复核者必须来自不同模型家族")
+        return "same_family_independent"
+    return "cross_family"
 
 
 def prompt_json(data):
@@ -246,4 +275,7 @@ def envelope(template, data):
 
 
 def prompt(name, data):
-    return envelope((ROOT / "prompts" / (name + ".md")).read_text(encoding="utf-8"), data)
+    template = (ROOT / "prompts" / (name + ".md")).read_text(encoding="utf-8")
+    if name == "planner" and (data.get("timing_targets") or data.get("comparison_targets")):
+        template += "\n" + (ROOT / "prompts/planner_measurement.md").read_text(encoding="utf-8")
+    return envelope(template, data)

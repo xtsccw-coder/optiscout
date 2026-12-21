@@ -157,7 +157,7 @@ Python 按脚本或 `-m` 的模块文件、包入口和初始化文件检查，`
 
 统一 `Backend.check() -> (ok, info)` 和 `call(prompt, *, cwd, role, mode, timeout, expect_json) -> Result`。结果带 ok、text、data、session_id、error、retryable、usage、raw_file。分析员在目标目录只读翻阅，查词与评审在独立工作目录中运行。网页搜索只在独立临时目录中接收净化查询，结束后只归档脱敏原始响应。Claude 清理继承会话设置。Codex 支持本机脚本和公开 CLI，脚本失败时按合法会话编号只读定位错误。agy 每次启动前核验完整签名组织字段，命名互斥串行，互斥量与时间戳可跨工具共用，默认相邻调用留出十秒，保留系统网络代理变量。magpie 只接受回环地址，不跟随重定向，每次重新查询模型并强制排除禁用渠道。设置思考档位时使用 Responses，输出上限默认 32000 个 token。可为后端或角色单独设置正整数 `max_output_tokens`，顶层角色设置优先，其次是后端内的角色设置，最后才用后端默认值。未设档位仍走 Messages，保持原有 16000 个 token 上限。fake 按角色、次序或候选编号回放本地结果。
 
-改造来源为 gosanke 的 agents.py、labor.py 和 winutil.py。optiscout 不导入或依赖其目录，不共享配置和凭据。
+早期适配层已经整合进本项目。optiscout 不依赖开发机目录，也不共享外部配置和凭据。
 
 ## 评审修订与接口约定
 

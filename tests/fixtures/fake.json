@@ -5,7 +5,11 @@
     "analyst": "fake",
     "scout": "fake",
     "judge": "fake",
-    "planner": "fake"
+    "planner": "fake",
+    "scout_analyst": "fake",
+    "fixer": "fake",
+    "executor": "fake",
+    "reviewer": "fake"
   },
   "backends": {
     "fake": {
@@ -237,6 +241,20 @@
           "stop_conditions": [
             "输出不一致时停止"
           ]
+        },
+        "executor": {
+          "edits": [
+            {
+              "file": "main.py",
+              "old": "result = []",
+              "new": "result = list()"
+            }
+          ],
+          "summary": "演示替换初始化写法"
+        },
+        "reviewer": {
+          "verdict": "pass",
+          "issues": []
         }
       }
     }

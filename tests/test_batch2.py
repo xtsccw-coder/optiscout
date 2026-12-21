@@ -197,7 +197,7 @@ class TrackingTests(BatchCase):
             with self.assertRaises(TimeoutError):
                 self.search("two").track_npm("demo")
             fetch.assert_called_once()
-            self.assertTrue(fetch.call_args.args[0].endswith("/@scope%2Fdemo/latest"))
+            self.assertTrue(fetch.call_args.args[0].endswith("/%40scope%2Fdemo/latest"))
         path = self.root / "_projects/_rate_limit.json"
         row = read(path)["providers"]["npm"]
         self.assertTrue(row["limited"])

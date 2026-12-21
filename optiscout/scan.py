@@ -1,4 +1,5 @@
 """本地只读画像。只有显式选择基线才会运行用户提供的命令。"""
+import ast
 import fnmatch
 import hashlib
 import posixpath
@@ -16,12 +17,13 @@ from pathlib import Path
 from .common import ID_RE, SENSITIVE_DIRS, check_path, digest
 from .dependencies import LOCK_NAMES, is_manifest, limited_rows, lock_packages
 from .privacy import detect_secret, normalize_remote, redact, safe_data
-from .winutil import run_process
+from .winutil import fs_path, run_process
 
 SKIP = SENSITIVE_DIRS | {".git", ".hg", ".svn", ".venv", "venv", "env", ".tox", ".nox", "node_modules",
         "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build",
-        "target", ".next", "vendor", "coverage", ".runtime"}
-LANG = dict(py="Python", pyi="Python", js="JavaScript", jsx="JavaScript", ts="TypeScript",
+        "target", ".next", "vendor", "coverage", ".runtime", ".gradle", ".idea", ".vs",
+        "bin", "obj", "out", "pods", ".dart_tool", ".terraform", ".cache", ".turbo"}
+LANG = dict(cc="C++", cxx="C++", svelte="Svelte", scss="SCSS", zig="Zig", tf="Terraform", proto="Proto", py="Python", pyi="Python", js="JavaScript", jsx="JavaScript", ts="TypeScript",
             tsx="TypeScript", mjs="JavaScript", cjs="JavaScript", rs="Rust", go="Go",
             java="Java", cs="CSharp", c="C", h="C", cpp="C++", hpp="C++", rb="Ruby",
             php="PHP", kt="Kotlin", css="CSS", html="HTML", sh="Shell", ps1="PowerShell",
@@ -78,7 +80,7 @@ def guess_license(content):
 
 
 def _scan_dirs(base, dirs, exclude):
-    return sorted(d for d in dirs if d.lower() not in SKIP and not (base/d).is_symlink()
+    return sorted(d for d in dirs if d.lower() not in SKIP and not d.lower().startswith("cmake-build-") and not (base/d).is_symlink()
                   and not (base/d).is_junction() and (base/d).resolve() != exclude
                   and not (base/d/"pyvenv.cfg").exists())
 
@@ -173,7 +175,7 @@ def _ignore_rules(text):
             continue
         # 转成 fnmatch 的字面量写法，保留转义的前导 !、# 及末尾空格。
         pattern = re.sub(r"\\(.)", lambda m: "[" + m[1] + "]" if m[1] in "*?[" else m[1], pattern)
-        parts = pattern.split("/")
+        parts = pattern.replace("[^", "[!").split("/")
         if anchored and parts[-1] == "**":
             parts.append("*")  # a/** 匹配 a 的内容，仍需进入 a 才能处理例外。
         yield negate, directory, anchored, parts
@@ -231,7 +233,7 @@ def _local_paths(root, limit, exclude):
                 yield (base / name).relative_to(root).as_posix()
 
 
-def files(root, limit, exclude, hashes=None, skipped_manifests=None):
+def files(root, limit, exclude, hashes=None, skipped_manifests=None, warnings=None):
     repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
     # 父仓库可能忽略整个目标目录，此时只解释目标内部的忽略规则。
     if repo and git(root, "check-ignore", "--no-index", "."):
@@ -239,7 +241,7 @@ def files(root, limit, exclude, hashes=None, skipped_manifests=None):
     paths = _git_paths(root, exclude) if repo else _local_paths(root, limit, exclude)
     base = Path(root)
     for rel in paths:
-        path = base / rel
+        path = fs_path(base / rel) if len(str(base / rel)) > 240 else base / rel
         name = path.name
         if (path.is_symlink() or not path.is_file()
                 or name.lower() == ".git" or name.lower().startswith(".env") or name.lower() in {
@@ -247,15 +249,24 @@ def files(root, limit, exclude, hashes=None, skipped_manifests=None):
                 or path.suffix.lower() in {".pem", ".key", ".pfx", ".p12"}):
             continue
         try:
-            raw = path.read_bytes() if path.stat().st_size <= limit else None
-            if raw is not None and len(raw) <= limit and b"\0" not in raw:
-                text = raw.decode("utf-8-sig")
+            cap = 8 * 1024 * 1024 if limit == 524288 and name.casefold() in LOCK_NAMES else limit
+            raw = path.read_bytes() if path.stat().st_size <= cap else None
+            if raw is not None and len(raw) <= cap and b"\0" not in raw:
+                try:
+                    text = raw.decode("utf-8-sig")
+                except UnicodeError:
+                    if path.suffix.lower()[1:] not in LANG:
+                        raise
+                    text = raw.decode("gbk")
+                    if warnings is not None:
+                        warnings.append(f"{rel} 按 GBK 读取")
                 if hashes is not None:
                     hashes[rel] = hashlib.sha256(raw).hexdigest()
                 yield rel, text
                 continue
         except (OSError, UnicodeError):
-            pass
+            if warnings is not None and len(warnings) < 100:
+                warnings.append(f"{redact(rel)} 无法读取或解码")
         if skipped_manifests is not None and is_manifest(rel):
             skipped_manifests.append(rel)
 
@@ -395,11 +406,12 @@ def profile(root, cfg, exclude=None, *, compact=False):
              git=dict(head=head or None, dirty=bool(git(root, "status", "--porcelain",
                       "--ignore-submodules=all")) if repo else None, remotes=remotes))
     source = {}
+    sizes = {}
     chars = 0
     skipped = []
-    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped):
+    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped, p["warnings"]):
         name = Path(rel).name
-        lang = LANG.get(Path(rel).suffix[1:].lower(), "其他")
+        lang = {"Dockerfile": "Dockerfile", "Makefile": "Makefile"}.get(name, LANG.get(Path(rel).suffix[1:].lower(), "其他"))
         counts = p["languages"].setdefault(lang, dict(files=0, lines=0))
         n = len(text.splitlines())
         counts["files"] += 1
@@ -408,7 +420,8 @@ def profile(root, cfg, exclude=None, *, compact=False):
         p["lines"] += n
         nested = any(part.lower() in {"tests", "test", "fixtures", "examples", "samples"}
                      for part in Path(rel).parts[:-1])
-        if not nested and name in ("__main__.py", "main.py", "main.rs", "main.go", "index.js", "index.ts", "app.py"):
+        if not nested and name in ("__main__.py", "Program.cs", "Main.java", "lib.rs", "server.ts", "cli.py", "manage.py",
+                                   "main.py", "main.rs", "main.go", "index.js", "index.ts", "app.py"):
             p["entries"].append(rel)
         if (name.startswith("test_") and name.endswith(".py")
                 and not any(part.lower() in {"fixtures", "examples", "samples"} for part in Path(rel).parts[:-1])):
@@ -423,11 +436,13 @@ def profile(root, cfg, exclude=None, *, compact=False):
             del p["dependencies"][previous:]
             p.setdefault("unparsed_manifests", []).append(rel)
             p["warnings"].append(f"{rel} 无法完整解析")
+        sizes[rel] = len(text)
         chars += len(text)
         pack = compact and chars > COMPACT_AFTER and len(text) >= 4096
         source[rel] = _compact_text(text) if pack else text
     if compact:
         source = SourceSnapshot(source)
+        source.sizes = sizes
     if skipped:
         p.setdefault("unparsed_manifests", []).extend(skipped)
         p["warnings"].append(f"{len(skipped)} 份依赖或配置文件超出扫描限制或无法读取，未作版本对照")
@@ -483,6 +498,35 @@ def analyst_profile(data):
     return context
 
 
+def symbol_outline(snippets, source, limit=6000):
+    """Separate metadata preserves exact source lines and evidence offsets."""
+    result = {}
+    for name in snippets:
+        if limit < 70:
+            break
+        if not name.endswith((".py", ".pyi", ".ts", ".tsx", ".js", ".go", ".rs", ".java", ".cs", ".cpp")):
+            continue
+        body = source[name]
+        try:
+            if name.endswith((".py", ".pyi")):
+                defs = [n for n in ast.parse(body).body
+                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+                rows = [f"{n.lineno}-{n.end_lineno} {n.name}" +
+                        ("(" + ", ".join(a.arg for a in n.args.args) + ")" if hasattr(n, "args") else "")
+                        for n in defs]
+            else:
+                rows = [f"{i} {line.strip()[:120]}" for i, line in enumerate(body.splitlines(), 1)
+                        if re.match(r"^(?:(?:export|public|abstract|async|pub|static) )*(?:class|interface|function|func|fn|struct) ", line)]
+        except (SyntaxError, RecursionError, ValueError):
+            continue
+        for row in _spread(rows, 8):
+            cost = len(row) + 3 + (len(name) if name not in result else 0)
+            if cost <= limit and not detect_secret(row):
+                result.setdefault(name, []).append(row)
+                limit -= cost
+    return result
+
+
 def excerpts(source, budget, *, entries=(), index=None):
     """按路径和正文字符共同计费。保持连续原文及原始行号，文件索引只供定位。"""
     nonempty = source.nonempty_paths() if isinstance(source, SourceSnapshot) else (k for k in source if source[k])
@@ -491,6 +535,14 @@ def excerpts(source, budget, *, entries=(), index=None):
     code = [k for k in paths if Path(k).suffix[1:].lower() in LANG
             and Path(k).suffix.lower() not in (".md", ".json", ".toml", ".yaml", ".yml")]
     entry_set = set(entries)
+    original_budget = budget
+    auxiliary = [k for k in code if {"tests", "test", "fixtures", "examples", "samples", "generated"}
+                 .intersection(k.casefold().split("/")[:-1]) or Path(k).name.startswith("test_")]
+    if auxiliary and len(auxiliary) < len(code):
+        aux = set(auxiliary)
+        code = [k for k in code if k not in aux]
+    else:
+        aux = set()
     main, first, others = [], [], []
     dirs = set()
     for path in code:
@@ -504,6 +556,25 @@ def excerpts(source, budget, *, entries=(), index=None):
         else:
             others.append(path)
         dirs.add(parent)
+    # For medium-sized projects spend the budget on fewer coherent modules.
+    # Keep the broad sampling strategy for very large trees.
+    if 8 <= len(code) <= 160 and budget >= 12000 and index is not None:
+        sizes = getattr(source, "sizes", {})
+        def size(k):
+            return sizes.get(k, 0) if isinstance(source, SourceSnapshot) else len(source[k])
+        ranked = list(dict.fromkeys(main + sorted(first + others, key=lambda k: (
+            Path(k).suffix.lower() in (".css", ".html"), -size(k), k))))
+        slots = max(len(main), budget // 4300)
+        if len(ranked) > slots and sum(size(k) for k in ranked) > budget:
+            core = ranked[:slots]
+            reserve = min(budget // 6, sum(len(k) for k in paths if k not in core))
+            for k in paths:
+                if k not in core and len(k) <= reserve:
+                    index.append(k)
+                    reserve -= len(k)
+                    budget -= len(k)
+            code = core
+            first, others = [k for k in core if k not in main], []
     # 大项目为未摘录的文件名预留最多 1/4，其余尽量给每段留出约 160 字。
     typical = 160 + sum(map(len, code)) // max(1, len(code))
     reserve = min(budget // 4, sum(map(len, code))) if index is not None and len(code) * typical > budget else 0
@@ -528,7 +599,9 @@ def excerpts(source, budget, *, entries=(), index=None):
     chosen = set(selected)
     rest = [k for k in code if k not in chosen]
     code_set = set(code)
-    rest.extend(k for k in paths if k not in code_set)
+    rest.extend(k for k in paths if k not in code_set and k not in aux)
+    rest.extend(sorted(aux))
+    aux_left = original_budget // 8
     out = {}
     prepaid = set(index or ())
     for i, rel in enumerate(selected + rest):
@@ -539,16 +612,27 @@ def excerpts(source, budget, *, entries=(), index=None):
         bonus_left = max(0, min(len(main), len(selected)) - i)
         share = (budget - bonus_left * extra) // left + (extra if bonus_left else 0)
         allowance = min(16000, budget - path_cost, max(1, share - path_cost))
-        if allowance <= 0:
+        if rel in aux:
+            allowance = min(allowance, aux_left)
+        if allowance <= 0 or (original_budget > 12000 and i >= len(selected) and allowance < 80 and rel in prepaid):
             continue
         # 必须先脱敏再截断，避免在凭据中间截断导致模式识别失败。
         body = source[rel]
         end = body.find("\n", allowance)
-        text = redact(body if end < 0 else body[:end])[:allowance]
+        text = redact(body if end < 0 else body[:end])
+        if len(text) > allowance:
+            cut = text.rfind("\n", 0, allowance)
+            text = text[:cut + 1] if cut >= 0 else ""
         if text:
             out[rel] = text
+            if rel in aux:
+                aux_left -= len(text)
             budget -= path_cost + len(text)
-    if index:
+    if index is not None:
+        for path in auxiliary:
+            if path not in out and path not in index and len(path) <= budget:
+                index.append(path)
+                budget -= len(path)
         index[:] = [k for k in index if k not in out]
     return out
 

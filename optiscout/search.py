@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode
 
 from .backends import NoRedirect
 from .common import ID_RE, check_path, digest, read, save, write_lock
-from .privacy import PACKAGE, safe_data, valid_url
+from .privacy import PACKAGE, redact, safe_data, valid_url
 from .winutil import expand, run_process
 
 HEADER_KEYS = {"etag", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"}
@@ -219,7 +219,8 @@ class Search:
         self.last, self.blocked, self.queries = {}, set(), []
         self.limit = min(10, max(1, cfg["limit"]))
         self.timeout = cfg["timeout"]
-        self.providers = dict(github=self.github, pypi=self.pypi, npm=self.npm, web=self.web)
+        self.providers = dict(github=self.github, pypi=self.pypi, npm=self.npm, web=self.web,
+                              crates=self.crates, go=self.go)
 
     def _headers(self, key, headers, status):
         provider = "github" if key.startswith("github") else key
@@ -242,7 +243,7 @@ class Search:
     def pace(self, provider):
         base = "github" if provider.startswith("github") else provider
         gap = max({"github": 6, "github_gh": 2, "github_code": 6}.get(provider, .1),
-                  float(self.cfg["interval"][base]))
+                  float(self.cfg["interval"].get(base, 1)))
         if self.rate:
             self.rate.acquire(provider, gap)
             return
@@ -265,7 +266,7 @@ class Search:
             if quality:
                 query = ""
                 reasons = sorted(set(reasons + quality))
-        entry = dict(target=target, provider=provider, raw=raw, query=query, reasons=reasons, status="中断")
+        entry = dict(target=target, provider=provider, raw=redact(raw), query=query, reasons=reasons, status="中断")
         self.queries.append(entry)
         if self.on_query:
             self.on_query(provider, query)
@@ -278,18 +279,37 @@ class Search:
         cache = self.folder / "search_cache" / f"{key}.json"
         shared_key = digest(["query", provider, query, self.limit, self.cfg.get("code"), simulated, *identity])
         shared = self.cache_dir / f"{shared_key}.json"
-        prior = read(shared) if shared.is_file() else {}
+        if simulated:
+            shared = cache
+        try:
+            prior = read(shared) if shared.is_file() and not shared.is_symlink() else {}
+        except (OSError, ValueError):
+            prior = {}
         if self.dry:
             entry["status"] = "预演"
             if provider == "web":
                 self.model("web", {"query": query})
             return []
-        if cache.is_file() and not self.refresh:
+        def usable(path):
+            try:
+                if self.refresh or not path.is_file() or path.is_symlink():
+                    return False
+                ttl = int(self.cfg.get("cache_ttl", 604800))
+                stamp = read(path).get("checked_at")
+                checked = datetime.fromisoformat(stamp).timestamp() if stamp else path.stat().st_mtime
+                return ttl > 0 and self.clock() - checked <= ttl
+            except (OSError, ValueError, TypeError, OverflowError):
+                return False
+        if usable(cache):
             data = read(cache)
             if data.get("provider") == provider and data.get("query") == query:
                 self.last_headers[provider] = data.get("headers", {})
                 entry["status"] = "缓存"
                 return data["results"]
+        if (not simulated and not self.offline and prior and prior.get("provider") == provider
+                and prior.get("query") == query and not prior.get("simulated") and usable(shared)):
+            entry["status"] = "缓存"
+            return prior["results"]
         if self.offline and not simulated and prior and not self.refresh:
             entry["status"] = "缓存"
             return [dict(hit, status="unverified", link_safe=False) for hit in prior["results"]]
@@ -303,9 +323,13 @@ class Search:
                 results = self.providers[provider](query)
             results = [_verified(r) for r in results if isinstance(r, dict) and valid_url(r.get("url"))]
             results = results[:self.limit]
-            row = _cache_write(shared, provider, query, results, self.last_headers.get(provider, {}), self.clock, prior)
-            if shared != cache:
-                save(cache, simulated=simulated, **row)
+            if simulated:
+                save(cache, simulated=True, provider=provider, query=query, results=results, headers={})
+            else:
+                row = _cache_write(shared, provider, query, results, self.last_headers.get(provider, {}), self.clock, prior)
+                if shared != cache:
+                    save(cache, simulated=False, **row)
+                    self.trim_cache()
             entry["status"] = "模拟" if simulated else "已查询"
             return results
         except urllib.error.HTTPError as exc:
@@ -315,6 +339,19 @@ class Search:
         except (OSError, ValueError, KeyError, AttributeError, IndexError, TypeError) as exc:
             entry["status"] = f"检索失败（{type(exc).__name__}）"
         return []
+
+    def trim_cache(self):
+        limit = self.cfg.get("cache_limit", 500)
+        if type(limit) is not int or limit < 1:
+            return
+        try:
+            rows = [p for p in self.cache_dir.glob("*.json") if re.fullmatch(r"[a-f0-9]{64}", p.stem)
+                    and p.is_file() and not p.is_symlink()]
+            for path in sorted(rows, key=lambda p: p.stat().st_mtime_ns, reverse=True)[limit:]:
+                if read(path).get("query"):
+                    path.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            pass
 
     def github(self, query):
         gh = shutil.which("gh")
@@ -336,7 +373,8 @@ class Search:
                 raise OSError("gh 请求失败")
             output = r.stdout.replace("\r\n", "\n")
             if args[0] == "api" and output.startswith("HTTP/"):
-                header, _, output = output.partition("\n\n")
+                while output.startswith("HTTP/"):
+                    header, _, output = output.partition("\n\n")
                 selected = {"etag", "x-ratelimit-remaining", "x-ratelimit-reset", "retry-after"}
                 self.last_headers["github"] = {
                     k.lower(): v.strip() for line in header.splitlines() for k, _, v in [line.partition(":")]
@@ -359,9 +397,13 @@ class Search:
                 if "github" in self.blocked:
                     raise
                 gh = None
+        metadata = {}
         if not gh:
             params = urlencode(dict(q=query + " is:public", per_page=self.limit))
-            names = [r["full_name"] for r in api("search/repositories?" + params)["items"]]
+            rows = api("search/repositories?" + params)["items"]
+            names = [r["full_name"] for r in rows]
+            metadata = {r["full_name"]: r for r in rows
+                        if {"private", "stargazers_count", "default_branch", "pushed_at"} <= r.keys()}
         if gh and self.cfg.get("code"):
             try:
                 hits = cli("search", "code", query + " is:public", "--limit", str(self.limit), "--json", "repository")
@@ -377,7 +419,7 @@ class Search:
                 continue
             path = "repos/" + name
             try:
-                info = api(path)
+                info = metadata.get(name) or api(path)
             except urllib.error.HTTPError as exc:
                 if exc.code in (404, 451):
                     continue
@@ -386,7 +428,7 @@ class Search:
                 continue
             branch = info.get("default_branch")
             sha = None
-            if branch:
+            if branch and name not in metadata:
                 try:
                     sha = api(path + "/git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"]
                 except (KeyError, OSError, ValueError):
@@ -421,6 +463,23 @@ class Search:
                                  version=p.get("version"), license=p.get("license"),
                                  last_update=p.get("date"), description=p.get("description")))
         return hits
+
+    def crates(self, query):
+        url = "https://crates.io/api/v1/crates?" + urlencode(dict(q=query, per_page=self.limit))
+        rows = self.request("crates", url).get("crates", [])
+        return [dict(name=r["name"], package_name=r["name"], kind="library",
+                     url="https://crates.io/crates/" + r["name"], version=r.get("max_version"),
+                     last_update=r.get("updated_at"), description=r.get("description"))
+                for r in rows if re.fullmatch(r"[A-Za-z0-9_-]+", r.get("name", ""))]
+
+    def go(self, query):
+        url = "https://pkg.go.dev/v1/search?" + urlencode(dict(q=query, limit=self.limit))
+        rows = self.request("go", url).get("items", [])
+        return [dict(name=r["packagePath"], package_name=r["packagePath"], kind="library",
+                     url="https://pkg.go.dev/" + quote(r["packagePath"], safe="/"),
+                     version=r.get("version"), description=r.get("synopsis"))
+                for r in rows if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9./_~-]*", r.get("packagePath", ""))
+                and ".." not in r["packagePath"]]
 
     def web(self, query):
         self.pace("web")
@@ -569,7 +628,7 @@ class Search:
         if fixture is not None:
             return _verified(dict(fixture, kind="library", package_name=package_name, url=url,
                                   archived=bool(fixture.get("deprecated") or fixture.get("archived")))) if fixture else {}
-        endpoint = "https://registry.npmjs.org/" + quote(package_name, safe="@") + "/latest"
+        endpoint = "https://registry.npmjs.org/" + quote(package_name, safe="") + "/latest"
         return _verified(self._metadata("npm", package_name, endpoint, lambda obj: dict(
             name=package_name, package_name=package_name, kind="library", version=obj["version"],
             license=obj.get("license"), deprecated=obj.get("deprecated"), archived=bool(obj.get("deprecated")),

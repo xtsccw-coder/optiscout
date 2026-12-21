@@ -28,6 +28,9 @@ class PatrolTests(BatchCase):
         return result
 
     def test_large_manifest_changes_are_sent_once_per_batch_and_deferred(self):
+        # Exercise batching on directly affected candidates, not an unrelated root manifest.
+        source = self.target / "main.py"
+        source.write_text(source.read_text("utf8") + "\n# new_lib\n", "utf8")
         deps = "".join(f"example-package-{i:04d}==1.0.0\n" for i in range(1999))
         self.put("project/requirements.txt", deps + "new-lib==1.0\n")
         self.cfg["judge_batch_size"] = 8
@@ -59,6 +62,8 @@ class PatrolTests(BatchCase):
         self.assertEqual(self.patrol(max_calls=0)["changes"], [])
 
     def test_go_sum_changes_are_records_not_upgrades(self):
+        source = self.target / "main.py"
+        source.write_text(source.read_text("utf8") + "\n# example.com/lib\n", "utf8")
         checksum = "h1:" + "A" * 43 + "="
         lock = self.put("project/go.sum", f"example.com/lib v1.0.0 {checksum}\n")
         self.patrol()
@@ -98,7 +103,9 @@ class PatrolTests(BatchCase):
         self.patrol()
         lock.write_text('{"packages":{"node_modules/other":{"version":"2.0.0"}}}', "utf8")
         first = self.patrol()
-        self.assertEqual(first["pending_count"], 4)
+        # An unrelated root dependency stays visible in the summary, without alerting every candidate.
+        self.assertEqual(first["pending_count"], 0)
+        self.assertEqual(first["project_changes"]["dependency_delta"]["updated"], 1)
         self.cfg["patrol"]["max_push"] = 5
         lock.write_text('{"packages":{"node_modules/other":{"version":"2.0.0"},'
                         '"node_modules/tenacity":{"version":"1.0.0"}}}', "utf8")

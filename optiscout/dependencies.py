@@ -40,7 +40,7 @@ def limited_rows(rows, count, chars):
 def _npm_packages(doc):
     if "packages" in doc:  # v2/v3 同时提供两种结构时，优先使用实际安装路径。
         for path, pkg in doc["packages"].items():
-            if not path or pkg.get("link") is True:
+            if not path or pkg.get("link") is True or (pkg.get("optional") and not pkg.get("version")):
                 continue
             _, sep, name = ("/" + path).rpartition("/node_modules/")
             if sep:
@@ -65,6 +65,7 @@ def _go_sums(text):
         if len(fields) != 3:
             raise ValueError("Go 校验记录格式不完整")
         name, version, checksum = fields
+        name = re.sub(r"!([a-z])", lambda m: m[1].upper(), name)
         version = version.removesuffix("/go.mod")
         if (not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[\w.~-]+)*", name, re.ASCII)
                 or any(part.startswith(".") or part.endswith(".") for part in name.split("/"))
@@ -84,11 +85,12 @@ def lock_packages(filename, text):
     if filename in NPM_LOCKS:
         entries = _npm_packages(json.loads(text))
     else:
-        packages = tomllib.loads(text)["package"]
+        meta = tomllib.loads(text)
+        packages = meta.get("package", []) if filename == "cargo.lock" and not meta else meta["package"]
         if not isinstance(packages, list):
             raise ValueError("锁文件缺少 package 列表")
         entries = ((pkg["name"], pkg["version"]) for pkg in packages
-                   if not (filename == "uv.lock" and "version" not in pkg and "virtual" in pkg.get("source", {})))
+                   if not (filename == "uv.lock" and "version" not in pkg and {"virtual", "editable"}.intersection(pkg.get("source", {}))))
     specs = set()
     for name, version in entries:
         if (not isinstance(name, str) or not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+", name, re.ASCII)

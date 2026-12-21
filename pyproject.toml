@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "optiscout"
+version = "0.2.0"
+description = "Review local projects and try approved improvements in isolated workspaces"
+requires-python = ">=3.12"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "Optiscout Authors"}]
+dependencies = []
+
+[project.scripts]
+optiscout = "optiscout.cli:main"
+
+[tool.setuptools]
+packages = ["optiscout"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+optiscout = ["static/*", "vocab_data.json"]
+
+[tool.setuptools.cmdclass]
+build_py = "build_resources.BuildResources"

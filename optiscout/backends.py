@@ -1,5 +1,7 @@
-"""只读模型接入。脚本协议、额度判断、签名和选模逻辑改自 gosanke。"""
+"""只读模型接入。支持命令行、HTTP 和可选本地网关。"""
 import json
+from functools import lru_cache
+from .providers import ADAPTERS, ProviderError
 import math
 import os
 import re
@@ -76,6 +78,19 @@ def _account_message(backend, detail, model):
 
 
 def google_signed(exe):
+    try:
+        info = Path(exe).stat()
+    except OSError:
+        return _verify_signature(exe)
+    return _cached_signature(exe, info.st_mtime_ns, info.st_size, info.st_ino)
+
+
+@lru_cache(maxsize=16)
+def _cached_signature(exe, mtime, size, inode):
+    return _verify_signature(exe)
+
+
+def _verify_signature(exe):
     status, subject = authenticode(exe)
     fields = re.findall(r'(?:\\.|"(?:[^"]|"")*"|[^,"\\])+', subject)
     orgs = [f.strip() for f in fields if f.strip().startswith("O=")]
@@ -83,7 +98,7 @@ def google_signed(exe):
 
 
 @contextmanager
-def serial(stamp, gap, timeout, mutex_factory=NamedMutex, mutex_name=r"Local\gosanke-antigravity"):
+def serial(stamp, gap, timeout, mutex_factory=NamedMutex, mutex_name=r"Local\optiscout-antigravity"):
     mutex = mutex_factory(mutex_name)
     try:
         if not mutex.acquire(timeout):
@@ -220,6 +235,13 @@ def parse_json(text):
 
 
 def _outer_object(text):
+    # Strip JSONC comments outside quoted strings. Do not promote nested objects
+    # from truncated JSON or arrays to complete model responses.
+    text = re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',
+                  lambda m: m[0] if m[0].startswith('"') else " ", text)
+    start_line = re.search(r'(?m)^\s*\{\s*"', text)
+    if start_line and not re.search(r'[\[\{]\s*(?:"|\{|$)', text[:start_line.start()]):
+        text = text[start_line.start():]
     last, start, depth = None, 0, 0
     quoted = escape = False
     for i, ch in enumerate(text):
@@ -312,7 +334,7 @@ def unpack(name, out, stderr=""):
             return "", None, {}, f"未返回 JSON 输出: {(stderr or out)[:200]}"
     bad = obj.get("is_error") or obj.get("status") in ("failed", "error", "cancelled") or str(
         obj.get("subtype", "")).startswith("error")
-    raw_text = obj.get("response" if name == "antigravity" else "result", "")
+    raw_text = obj.get("response" if name in ("antigravity", "gemini") else "result", "")
     body = raw_text if isinstance(raw_text, str) else (
         "" if raw_text is None else json.dumps(raw_text, ensure_ascii=False))
     return (body,
@@ -371,6 +393,12 @@ class Backend:
         raise ValueError("未知 Codex 沙箱模式")
 
     def check(self):
+        if self.name in ADAPTERS:
+            try:
+                ADAPTERS[self.name](self.cfg)
+                return True, "已配置，未向服务发起请求"
+            except (ProviderError, ValueError) as exc:
+                return False, str(exc)
         if self.name == "fake":
             return True, "离线脚本可用"
         if self.name == "magpie":
@@ -390,8 +418,8 @@ class Backend:
             protected = SENSITIVE_DIRS.intersection(part.lower() for part in script.parts)
             if not self.cfg.get("task_script") or not shutil.which("powershell"):
                 return False, "未配置派活脚本或 PowerShell 不可用"
-            if not protected and not (script.is_file() and script.with_name("codex-common.ps1").is_file()):
-                return False, "派活脚本或公共脚本不可用"
+            if not protected and not script.is_file():
+                return False, "派活脚本不可用"
             try:
                 detail = "已配置脚本（敏感目录未读取）" if protected else "脚本检查通过"
                 return True, detail + "，" + self.ensure_gateway()
@@ -409,16 +437,23 @@ class Backend:
         exe = self.exe
         if not exe and self.name not in ("codex_script", "antigravity"):
             raise ValueError("未找到后端可执行文件")
-        if self.name == "claude":
+        writing = mode == "write" and role == "executor"
+        if writing and self.cfg.get("sandbox") in ("read", "read-only"):
+            raise ValueError("该后端仅允许只读操作")
+        if self.name == "gemini":
+            cmd = [exe, "-p", "按标准输入的任务返回 JSON。", "--output-format", "json",
+                   "--approval-mode", "plan", "--sandbox"]
+        elif self.name == "claude":
             env = {k: v for k, v in env.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC"))}
-            cmd = [exe, "-p", "--setting-sources", "project,local", "--output-format", "json"]
+            cmd = [exe, "-p", "--setting-sources", "user", "--output-format", "json",
+                   "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]
             if mode == "write" and role == "executor":
                 cmd += ["--tools", "Read,Glob,Grep,Edit,Write", "--permission-mode", "acceptEdits"]
                 stdin = "请实际编辑当前独立工作树中的获批文件，禁止改动其他位置。\n" + prompt
             else:
                 cmd += ["--tools", "WebSearch" if mode == "web" else ""]
             if mode == "web":
-                cmd += ["--allowedTools", "WebSearch", "--dangerously-skip-permissions"]
+                cmd += ["--allowedTools", "WebSearch"]
             if effort:
                 cmd += ["--effort", effort]
         elif self.name == "codex_script":
@@ -428,7 +463,7 @@ class Backend:
             inner = max(1, timeout - 15) if role in ("executor", "reviewer") else timeout
             cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                    "-File", expand(self.cfg["task_script"]), "-Dir", str(cwd),
-                   "-PromptFile", str(file), "-Title", role, "-Mode", self.sandbox(),
+                   "-PromptFile", str(file), "-Title", role, "-Mode", "write" if writing else "read",
                    "-Effort", effort or "high", "-TimeoutSec", str(inner), "-Via", self.cfg.get("via", "direct"),
                    "-LogRoot", str(file.parent / "codex")]
             stdin = None
@@ -436,15 +471,18 @@ class Backend:
                 timeout += 120
         elif self.name == "codex_exec":
             cmd = [exe] + (["--search"] if mode == "web" else []) + [
-                "exec", "--json", "--skip-git-repo-check", "--sandbox", self.sandbox(),
-                "-c", 'service_tier="default"', "-c", f'model_reasoning_effort="{effort or "high"}"']
+                "exec", "--json", "--ephemeral", "--skip-git-repo-check",
+                "--sandbox", "workspace-write" if writing else "read-only"]
+            if effort:
+                cmd += ["-c", "model_reasoning_effort=" + json.dumps(effort)]
         elif self.name == "antigravity":
             env = {k: v for k, v in env.items() if not k.upper().startswith(("GOOGLE_", "GEMINI_", "ANTIGRAVITY_", "VERTEX_"))}
             task = (f"读取任务文件 {file}，按其中的获批范围实际编辑当前独立工作树，禁止修改其他位置。"
                     if mode == "write" and role == "executor"
                     else f"只读任务文件 {file}，按其中要求仅回复 JSON，不修改文件。")
             cmd = [exe, "-p", task,
-                   "--dangerously-skip-permissions", "--output-format", "json", "--print-timeout", "0s"]
+                   "--sandbox", "--mode", "accept-edits" if writing else "plan",
+                   "--disable-slash-commands", "--output-format", "json", "--print-timeout", "0s"]
             if not file.resolve().is_relative_to(Path(cwd).resolve()):
                 if role == "web":
                     raise ValueError("网页搜索的提示文件必须位于隔离目录")
@@ -461,7 +499,7 @@ class Backend:
                 raise ValueError("此平台不能验证 agy")
             stamp = Path(expand(self.cfg.get("stamp_file") or "~/.optiscout/antigravity-last-call.txt"))
             with serial(stamp, self.cfg.get("min_interval_sec", 10), timeout,
-                        mutex_name=self.cfg.get("mutex_name", r"Local\gosanke-antigravity")):
+                        mutex_name=self.cfg.get("mutex_name", r"Local\optiscout-antigravity")):
                 if not google_signed(exe):
                     raise ValueError("拒绝调用未通过签名检查的 agy")
                 return run_process(cmd, cwd=cwd, env=env, timeout=timeout)
@@ -469,7 +507,7 @@ class Backend:
 
     def call(self, prompt, *, cwd, role, mode, timeout, expect_json):
         result = self._attempt(prompt, cwd=cwd, role=role, mode=mode, timeout=timeout, expect_json=expect_json)
-        if self.name != "fake" and self.json_repair_retry and result.error.startswith("响应 JSON 格式错误"):
+        if mode != "write" and self.name != "fake" and self.json_repair_retry and result.error.startswith("响应 JSON 格式错误"):
             return self._attempt(repair_prompt(result.text), cwd=cwd, role=role, mode=mode,
                                  timeout=timeout, expect_json=True)
         return result
@@ -479,7 +517,7 @@ class Backend:
         folder.mkdir(parents=True, exist_ok=True)
         stem = folder / f"{time.time_ns()}-{role}"
         file = stem.with_suffix(".prompt.md")
-        file.write_text(prompt, "utf8")
+        file.write_text(redact(prompt), "utf8")
         raw = stem.with_suffix(".raw.json")
         result = Result(False, raw_file=str(raw))
         stdout, stderr, detail, code = "", "", "", 0
@@ -494,6 +532,9 @@ class Backend:
                 if isinstance(value, dict) and "_error" in value:
                     detail = value["_error"]
                 stdout = result.text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            elif self.name in ADAPTERS:
+                result.text = ADAPTERS[self.name](self._role_cfg(role)).invoke(prompt, timeout)
+                stdout = result.text
             elif self.name == "magpie":
                 result.text, response = magpie(self._role_cfg(role), prompt, timeout)
                 stdout = json.dumps(response, ensure_ascii=False)
@@ -526,7 +567,11 @@ class Backend:
             diagnostic = " ".join([detail, stderr, stdout])
             account = _account_message(self.name, diagnostic, self._role_cfg(role).get("model"))
             quota = _QUOTA.search(diagnostic)
-            if account:
+            if isinstance(exc, ProviderError):
+                result.error = reason
+                result.account_issue = exc.category in ("auth", "quota")
+                result.retryable = exc.category == "network"
+            elif account:
                 result.error = account
                 result.account_issue = True
             elif quota:
@@ -546,7 +591,7 @@ class Backend:
         finally:
             data = dict(stdout=stdout, stderr=stderr, exit_code=code, error=result.error,
                         session_id=result.session_id, usage=result.usage)
-            save(raw, **(safe_data(data) if role in ("web", "executor", "reviewer") else data))
+            save(raw, **safe_data(data))
         return result
 
     @staticmethod
