@@ -1,0 +1,16 @@
+Optiscout · Windows 桌面版
+
+双击 Optiscout.exe。免安装版请先完整解压，保留旁边的 app 文件夹。
+需要 Windows 10 / 11 x64 和 Microsoft Edge WebView2 运行时。已带 Python。
+
+第一次用
+  选择项目文件夹    在本机看文件数量、语言和代码行数。也可以把文件夹拖到 Optiscout.exe 上。
+  查看示例报告      看一个小项目的三条建议和依据，不联网，不消耗模型额度。
+  用模型分析项目    选好目录并确认后才开始。需要已配置的模型工具。可能发送源码、消耗额度。
+                  默认 Codex、agy 可获得完全权限，改动只能在事后检测。请只选择可信项目。
+
+左侧可以搜索历史记录，点“新建检查”切换项目。点左下角图标切换明暗主题和中英文。
+本地配置和默认记录在用户目录的 .optiscout 文件夹，升级和卸载保留这些数据。
+如需运行面板里的命令，在程序目录打开 PowerShell，把开头的 optiscout 换成 .\app\optiscout.cmd。
+例如  .\app\optiscout.cmd doctor
+试改和采纳需要 Git。详细说明见 https://github.com/xtsccw-coder/optiscout

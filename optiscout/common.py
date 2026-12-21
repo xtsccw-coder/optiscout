@@ -93,9 +93,16 @@ def merge(base, patch):
     return base
 
 
+def local_config_path(root):
+    """桌面版的配置与安装文件分开，源码版保留原有位置。"""
+    if (root / "desktop.json").is_file():
+        return check_path(Path.home() / ".optiscout" / "config.local.json")
+    return root / "config.local.json"
+
+
 def config(path=None):
     cfg = read(ROOT / "config.default.json")
-    local = check_path(Path(path).resolve()) if path else ROOT / "config.local.json"
+    local = check_path(Path(path).resolve()) if path else local_config_path(ROOT)
     if path or local.is_file():
         patch = read(local)
         merge(cfg, patch)

@@ -17,6 +17,7 @@
       <b>optiscout</b>
     </div>
     <div class="side-tools">
+      <button type="button" class="btn primary" id="desktopNew" data-act="desk-new"></button>
       <label class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
         <input id="q" type="search" autocomplete="off" spellcheck="false" data-i18n-ph="search" data-i18n-aria="search" placeholder="搜索项目或记录" aria-label="搜索项目或记录">
@@ -60,6 +61,7 @@
   <nav class="drawer-tabs" id="drawerTabs" role="tablist"></nav>
   <div class="drawer-body" id="drawerBody"></div>
 </aside>
+<dialog id="desktopDialog" aria-label="Optiscout"></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="/static/app.js"></script>
 </body>

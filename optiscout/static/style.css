@@ -66,6 +66,29 @@
   color-scheme: light;
 }
 
+/* 桌面入口仅在原生窗口中启用。 */
+html:not(.desktop) #desktopNew { display: none; }
+.desktop #desktopNew { height: 32px; margin-bottom: 4px; }
+.desktop .empty { min-height: calc(100vh - 110px); }
+.desktop .empty-box { width: min(460px, 100%); }
+.desktop .empty-box h2 { font-size: 23px; letter-spacing: -.02em; }
+.desktop .empty-box p { margin-bottom: 24px; }
+.desktop-choices { display: grid; gap: 10px; }
+.desktop-choices button {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) 16px; gap: 14px; align-items: center;
+  padding: 16px; text-align: left; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px;
+}
+.desktop-choices button:disabled { opacity: .6; cursor: wait; }
+.desktop-choices button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-bg); }
+.desktop-choices b { display: block; font-weight: 600; }
+.desktop-choices small { display: block; margin-top: 3px; font-size: 13px; color: var(--muted); }
+.desktop-choices svg { width: 100%; fill: none; stroke: var(--accent-text); stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.desktop-choices svg:last-child { stroke: var(--muted); }
+#desktopDialog { width: min(510px, 95vw); padding: 24px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: 14px; }
+#desktopDialog::backdrop { background: var(--scrim); }
+#desktopDialog header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+#desktopDialog h2 { font-size: 18px; }
+
 /* ---------- 基础 ---------- */
 * { box-sizing: border-box; }
 html, body { height: 100%; }

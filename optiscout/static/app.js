@@ -12,6 +12,11 @@
   const I18N = {
     zh: {
       app_name: "optiscout", search: "搜索项目或记录", all_projects: "全部项目", runs_label: "运行记录",
+      desk_new: "＋  新建检查", desk_title: "从哪里开始？", desk_busy: "正在检查…",
+      desk_intro: "先看看自己的项目，或用内置示例了解一份报告。",
+      desk_preview: "选择项目文件夹", desk_preview_tip: "在本机统计文件、语言和代码行数，不调用模型。",
+      desk_sample: "查看示例报告", desk_sample_tip: "用一个小项目演示如何读建议、查依据。全程离线。",
+      desk_analyze: "用模型分析项目", desk_analyze_tip: "选好文件夹、确认后再联网。需要可用的模型账号。",
       no_runs: "还没有运行记录", no_runs_tip: "把项目文件夹拖到 optiscout-drop.cmd 上，或在终端运行：", no_runs_cmd: 'optiscout "项目目录"',
       no_match: "没有匹配的记录",
       run_not_found: "找不到这条运行记录",
@@ -158,6 +163,11 @@
     },
     en: {
       app_name: "optiscout", search: "Search projects or runs", all_projects: "All projects", runs_label: "Runs",
+      desk_new: "＋  New check", desk_title: "Where would you like to start?", desk_busy: "Checking…",
+      desk_intro: "Explore your project or see what a report looks like.",
+      desk_preview: "Choose a project folder", desk_preview_tip: "Count files, languages and lines locally. No model calls.",
+      desk_sample: "View a sample report", desk_sample_tip: "Explore suggestions and evidence with a built-in offline example.",
+      desk_analyze: "Analyze with a model", desk_analyze_tip: "Choose a folder and confirm before going online. Requires model access.",
       no_runs: "No runs yet", no_runs_tip: "Drop a project folder onto optiscout-drop.cmd, or run this in a terminal:", no_runs_cmd: 'optiscout "path/to/project"',
       no_match: "No matching runs",
       run_not_found: "Run not found",
@@ -562,7 +572,8 @@
   // ---------- 侧栏 ----------
   function runMeta(r) {
     const parts = [mdhm(r.created), T(`st_${r.status}`)];
-    if (r.plans_count) parts.push(lang === "en" ? `${r.plans_count} plan${r.plans_count > 1 ? "s" : ""}` : `${r.plans_count} 方案`);
+    if (desktop && (r.simulated || r.dry)) parts.push(T(r.simulated ? "flag_sim" : "flag_dry"));
+    else if (r.plans_count) parts.push(lang === "en" ? `${r.plans_count} plan${r.plans_count > 1 ? "s" : ""}` : `${r.plans_count} 方案`);
     else if (r.has_report && r.total_count) parts.push(lang === "en" ? `${r.verified_count}/${r.total_count}` : `${r.verified_count}/${r.total_count} 核实`);
     return parts.filter(Boolean).join(" · ");
   }
@@ -767,7 +778,8 @@
     const otherRefs = (item.refs || []).filter((r) => r && r !== lib);
     const refs = otherRefs.length ? `<div class="refs">${otherRefs.map(refLine).join("")}</div>` : "";
     const detailBtn = `<button type="button" class="btn" data-origin="detail" data-act="item" data-id="${esc(item.id)}">${esc(T("detail"))}</button>`;
-    const cmd = canPlanItem(v, item) ? cmdRow(item.next_cmd, T("copy_plan"), { extra: detailBtn }) : detailBtn;
+    const cmd = canPlanItem(v, item) && !(desktop && v.simulated)
+      ? cmdRow(item.next_cmd, T("copy_plan"), { extra: detailBtn }) : detailBtn;
     return `<article class="sg" data-key="sg-${esc(item.id)}">
       <div class="sg-head">
         <span class="sg-id mono">${esc(item.id)}</span>
@@ -1608,11 +1620,70 @@
     }
   }
 
+  const desktop = !!(window.optiscoutDesktop && window.chrome?.webview);
+  let desktopBusy = false, pendingRun = null;
+
+  function desktopChoices() {
+    const icons = {
+      preview: '<path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/>',
+      sample: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+      analyze: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6M10 7v6"/>',
+    };
+    return '<div class="desktop-choices">' + Object.entries(icons).map(([mode, icon]) =>
+      `<button type="button" data-act="desktop" data-mode="${mode}" ${desktopBusy ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>
+        <span><b>${esc(T("desk_" + mode))}</b><small>${esc(T("desk_" + mode + "_tip"))}</small></span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`
+    ).join("") + "</div>";
+  }
+
+  function desktopStatus() {
+    if (!desktop) return;
+    const btn = $("#desktopNew");
+    btn.textContent = T(desktopBusy ? "desk_busy" : "desk_new");
+    btn.disabled = desktopBusy;
+    $$('[data-act="desktop"]').forEach(el => { el.disabled = desktopBusy; });
+  }
+
+  function openDesktopChoices() {
+    const dialog = $("#desktopDialog");
+    dialog.innerHTML = `<header><h2>${esc(T("desk_title"))}</h2>
+      <button type="button" class="icon-btn" data-act="desk-close" aria-label="${esc(T("close"))}">${ICON.close}</button></header>
+      ${desktopChoices()}`;
+    dialog.showModal();
+  }
+
+  if (desktop) {
+    document.documentElement.classList.add("desktop");
+    window.chrome.webview.addEventListener("message", ({ data }) => {
+      if (data.event === "started") {
+        desktopBusy = true;
+        pendingRun = { id: data.id, tab: data.mode === "preview" ? "overview" : "actions" };
+        setSidebarOpen(false);
+        pollRuns();
+      } else if (data.event === "done") {
+        desktopBusy = false;
+        if (S.current === data.id) pollRun("refresh");
+        pollRuns();
+      } else if (data.event === "error") {
+        desktopBusy = false;
+        pendingRun = null;
+        pollRuns();
+      }
+      desktopStatus();
+    });
+  }
+
   function renderEmpty() {
     for (const id of ["#head", "#stepper", "#banner", "#tabs"]) setHTML(id, "");
     let heading = T("no_runs");
     let msg = T("no_runs_tip");
     let extra = cmdRow(T("no_runs_cmd"), T("copy"));
+    if (desktop) {
+      heading = T("desk_title");
+      msg = T("desk_intro");
+      extra = desktopChoices();
+    }
     if (S.current && !S.loadError) {
       heading = T("loading");
       msg = extra = "";
@@ -1835,15 +1906,22 @@
     pollRun("switch");
   }
 
-  let runsBusy = false;
+  let runsBusy = false, runsAgain = false;
   async function pollRuns() {
-    if (runsBusy) return;
+    if (runsBusy) { runsAgain = true; return; }
     runsBusy = true;
     try {
       const d = await api("/api/runs");
       S.runs = d.runs || [];
       S.projects = d.projects || [];
       setConn(true);
+      if (pendingRun && S.runs.some(r => r.id === pendingRun.id)) {
+        const { id, tab } = pendingRun;
+        pendingRun = null;
+        S.filter = S.projFilter = $("#q").value = "";
+        selectRun(id, tab);
+        return;
+      }
       if (S.requestedRun) {
         if (S.runs.some((r) => r.id === S.requestedRun)) {
           const hit = S.requestedRun;
@@ -1866,7 +1944,10 @@
         S.current = ""; S.view = null; S.stamp = ""; S.sig = ""; setHash(); renderEmpty();
       }
       renderSidebar();
-    } catch (e) { if (!e.http) setConn(false); } finally { runsBusy = false; }
+    } catch (e) { if (!e.http) setConn(false); } finally {
+      runsBusy = false;
+      if (runsAgain) { runsAgain = false; pollRuns(); }
+    }
   }
 
   async function pollRun(mode) {
@@ -1882,6 +1963,10 @@
       if (sig === S.sig) { S.stamp = d.stamp; return; }
       const isFirstView = !S.view;
       S.view = d; S.stamp = d.stamp; S.sig = sig; S.loadError = "";
+      if (desktop && isFirstView && !S.explicitTab && d.dry && d.kind !== "patrol") {
+        S.tab = "overview";
+        setHash();
+      }
       if (isFirstView && !S.explicitTab && d.kind === "patrol" && !d.report) {
         S.tab = "patrol";
         setHash();
@@ -1906,6 +1991,7 @@
     });
   }
   function applyI18n() {
+    desktopStatus();
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
     $$("[data-i18n]").forEach((el) => { el.textContent = T(el.dataset.i18n); });
     $$("[data-i18n-ph]").forEach((el) => { el.placeholder = T(el.dataset.i18nPh); });
@@ -1952,7 +2038,13 @@
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-act]"); if (!a || a.disabled) return;
     const act = a.dataset.act;
-    if (act === "select") selectRun(a.dataset.id);
+    if (desktop && act === "desk-new") openDesktopChoices();
+    else if (desktop && act === "desk-close") $("#desktopDialog").close();
+    else if (desktop && act === "desktop" && !desktopBusy) {
+      $("#desktopDialog").close();
+      window.chrome.webview.postMessage(a.dataset.mode);
+    }
+    else if (act === "select") selectRun(a.dataset.id);
     else if (act === "tab") {
       if (!S.view) return;
       switchTab(a.dataset.tab, { review: !!a.dataset.review, focus: true });
@@ -1975,10 +2067,12 @@
     } else if (act === "theme") {
       theme = theme === "dark" ? "light" : "dark";
       localStorage.setItem("os.theme", theme);
+      if (desktop) window.chrome.webview.postMessage("prefs:" + lang + ":" + theme);
       applyTheme();
     } else if (act === "lang") {
       lang = lang === "zh" ? "en" : "zh";
       localStorage.setItem("os.lang", lang);
+      if (desktop) window.chrome.webview.postMessage("prefs:" + lang + ":" + theme);
       applyI18n(); applyTheme(); renderSidebar(); renderAll();
       if (S.drawer && S.drawer.kind !== "item") renderDrawer(false);
     }
@@ -2038,6 +2132,7 @@
   });
 
   applyTheme(); applyI18n(); renderEmpty();
+  if (desktop) window.chrome.webview.postMessage("ready");
   pollRuns();
   if (S.current && !S.requestedRun) pollRun("switch");
   setInterval(pollRuns, 5000);

@@ -38,6 +38,21 @@ class CmdLauncherTests(LocalCase):
             self.assertIn(b"DisableDelayedExpansion", raw, name)
             self.assertIn(b"-B", raw, name)
 
+    def test_cmd_double_click_starts_panel_and_preserves_failure(self):
+        if os.name != "nt":
+            self.skipTest("仅 Windows")
+        folder = self.work / "双击 & test!"
+        folder.mkdir()
+        shutil.copyfile(ROOT / "optiscout.cmd", folder / "optiscout.cmd")
+        (folder / "optiscout.py").write_text(
+            "import sys; print(sys.argv[1:]); sys.exit(17)", encoding="utf-8")
+        result = subprocess.run(
+            ["cmd.exe", "/d", "/c", "optiscout.cmd"], cwd=folder,
+            env=dict(os.environ, OPTISCOUT_NO_PAUSE="1"), stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=10)
+        self.assertEqual(result.stdout.strip(), b"['web']")
+        self.assertEqual(result.returncode, 17)
+
     def test_real_windows_cmd_passthrough_exit_code_and_special_path(self):
         if os.name != "nt":
             self.skipTest("仅 Windows")

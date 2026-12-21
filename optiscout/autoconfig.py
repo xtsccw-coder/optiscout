@@ -13,7 +13,7 @@ import shutil
 from pathlib import Path
 
 from .backends import google_signed
-from .common import ROOT, VERSION, check_path, save
+from .common import ROOT, VERSION, check_path, local_config_path, save
 from .privacy import redact
 from .winutil import find_codex, listening
 
@@ -225,7 +225,7 @@ def _save_exclusive(path: Path, **fields) -> bool:
 
 
 def ensure_local_config(path: Path | None = None, *, force: bool = False, check_signature: bool = True) -> dict:
-    target = check_path(Path(path).resolve()) if path is not None else ROOT / "config.local.json"
+    target = check_path(Path(path).resolve()) if path is not None else local_config_path(ROOT)
     existed_before = target.is_file()
     if existed_before and not force:
         return {

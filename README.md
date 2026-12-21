@@ -6,9 +6,21 @@
 
 **权限提醒**　Codex 和 agy 默认使用完全权限。分析员在目标项目内只读浏览，程序对每次调用前后的目标目录做哈希和 Git 状态比较。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
 
-## 安装和离线体验
+## Windows 桌面版
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.7 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.7/optiscout-0.1.7.zip)，进入解压目录。也可以用 Git 获取代码。
+[下载安装包](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.8/optiscout-setup-x64.msi) · [下载免安装版](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.8/optiscout-windows-x64.zip)
+
+适用于 Windows 10 / 11 x64，内置 Python。窗口需要 Microsoft Edge WebView2 运行时。安装包只安装到当前用户，提供开始菜单入口，桌面快捷方式可选。免安装版请完整解压，再双击 **Optiscout.exe**，保留旁边的 `app` 文件夹。两个版本均未做代码签名。
+
+- **选择项目文件夹**，在本机查看文件数、代码行数和语言分布。把项目文件夹拖到 EXE 上也可以。此操作不调用模型。
+- **查看示例报告**，用内置项目体验建议和依据，无须账号。示例使用模拟数据。
+- **用模型分析项目**，选好文件夹并确认后才会调用模型和检索服务。首次使用会尝试探测 Codex CLI 和 agy。只分析可信项目，注意源码外发和模型费用。
+
+点「新建检查」可以换项目。桌面版配置在 `%USERPROFILE%\.optiscout\config.local.json`，默认记录在同目录的 `runs`，卸载不会删除它们。源码目录中的配置不会自动复制。高级操作仍需命令行，从程序目录打开 PowerShell，将复制的命令开头的 `optiscout` 改成 `.\app\optiscout.cmd`，例如 `.\app\optiscout.cmd doctor`。试改和采纳需要 Git。
+
+## 从源码运行和离线体验
+
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.1.8 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.1.8/optiscout-0.1.8.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -29,7 +41,7 @@ python -B -m optiscout web --config tests/fixtures/fake.json --run runs/sample -
 
 在「建议」页点标题或「查看依据」，可以核对文件位置、代码和参考来源。按 Esc 回到列表。「方案」页列出改动范围、检查命令和审批状态。「概况」页提供语言统计、许可风险和原始记录。面板只读，复制命令后需在终端执行。
 
-准备分析自己的项目时，运行 `python -B -m optiscout doctor` 检查环境。试改和采纳需要 Git，GitHub CLI 可选。Windows 也可使用 `optiscout.cmd`。面板中复制的命令以 `optiscout` 开头，若未加入 PATH，请在源码目录中将它替换为 `python -B -m optiscout`。
+准备分析自己的项目时，运行 `python -B -m optiscout doctor` 检查环境。试改和采纳需要 Git，GitHub CLI 可选。Windows 源码版可双击 `optiscout.cmd` 打开面板，运行报错时会保留窗口。面板中复制的命令以 `optiscout` 开头，若未加入 PATH，请在源码目录中将它替换为 `python -B -m optiscout`。
 
 没有 Git 或扫描解压目录时，程序也会逐层读取项目内的 `.gitignore`。支持仅限目录的规则、根路径、`**` 跨目录匹配和 `!` 例外。仍请把敏感资料移出目标目录，忽略规则不能替代权限隔离。
 
@@ -213,3 +225,9 @@ if result["ok"]:
 改进结果在 `report.json` 的 `improvements`，实时进度从 `load_run_state` 读取。Python 入口为 `from optiscout.improve import improve, adopt, discard`，三个函数都接收运行目录和计划编号。
 
 候选检索词支持随项目级查词合并生成，判定按 `judge_batch_size` 分批（默认 8 项，上限 10 项）。`max_feature_gaps` 独立控制竞品差距条数，并与已有同主题候选自动去重合并。`search.web_timeout` 默认 180 秒。`json_repair_retry` 默认允许一次格式修复，限额错误和超时不重试。Codex 沙箱支持 `full`、`write`、`read` 及其 CLI 长名称。agy 的时间戳位置和互斥量可配置，默认间隔 10 秒。
+
+## 构建 Windows 桌面版
+
+在干净的 Windows x64 源码目录运行 `python -B tools/build_windows.py`。需要 Python 3.12 和 .NET Framework 4.8 的 C# 编译器。脚本下载并校验固定版本的 CPython 嵌入包、WebView2 SDK 和 WiX，生成 `dist` 下的 ZIP、MSI 和 SHA-256 校验文件。可用 `--cache` 指定缓存目录。Python 和 WebView2 的许可与来源随包放在 `app/runtime` 和 `app/desktop`。
+
+解压 ZIP 后，在 PowerShell 运行 `(Start-Process .\Optiscout.exe -ArgumentList --self-test -Wait -PassThru).ExitCode`。自测在临时用户目录中打开真实窗口并检查离线示例和项目概况，返回 0 表示通过。测试截图和记录位于系统临时目录下的 `Optiscout-Test-*` 文件夹。

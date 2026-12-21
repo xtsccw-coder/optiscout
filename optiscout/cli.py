@@ -9,7 +9,7 @@ from pathlib import Path
 from .autoconfig import ensure_local_config, find_gh
 from .backends import AccountIssue, Backend
 from . import differential
-from .common import ID_RE, ROOT, check_path, config
+from .common import ID_RE, ROOT, check_path, config, local_config_path
 from .dependencies import description as dependency_description
 from .improve import adopt, discard, improve
 from .pipeline import BudgetExceeded, Pipeline, RunOptions
@@ -481,7 +481,7 @@ def _open_panel_for_run(run_dir: str | None, *, cfg_path: str | None = None, cfg
 def _maybe_auto_init(args, *, machine: bool):
     if args.config or args.offline or args.dry_run:
         return None
-    if (ROOT / "config.local.json").is_file():
+    if local_config_path(ROOT).is_file():
         return None
     info = ensure_local_config()
     if info["created"]:
@@ -699,7 +699,7 @@ def main(argv=None):
                     print(f"{name} [{'通过' if row['ok'] else '不可用'}] {row['info']}")
                 gh_exe = find_gh()
                 print(f"gh [{'通过' if gh_exe else '未安装'}] " + ("GitHub 搜索走高限额接口" if gh_exe else "未安装，自动走匿名接口"))
-                if not args.config and not (ROOT / "config.local.json").is_file():
+                if not args.config and not local_config_path(ROOT).is_file():
                     print("提示：尚未生成 config.local.json，运行 `optiscout init` 或直接侦察目录即可自动探测生成。")
         elif command == "patrol":
             opts = RunOptions.from_args(args)
