@@ -34,7 +34,8 @@ window.optiscoutHeat = (field, { reduced }) => {
   // ---------- 地形 ----------
   function terrain() {
     bars = []; names = [];
-    const files = data.outline?.files || [];
+    const files = Array.isArray(data.outline?.files) ? data.outline.files.filter((f) =>
+      Array.isArray(f) && typeof f[0] === "string" && Number.isSafeInteger(f[1]) && typeof f[2] === "string") : [];
     if (!files.length || !W || !H) return;
     const slim = H < 130; const top = slim ? 12 : 32, bottom = slim ? 10 : 16, side = W < 820 ? 16 : W < 1180 ? 28 : 40, gap = 16;
     const height = H - top - bottom; const width = W - side * 2;
@@ -75,6 +76,7 @@ window.optiscoutHeat = (field, { reduced }) => {
     const old = new Map(spots.map((s) => [s.id, s]));
     spots = data.spots.map((s, i) => {
       const m = String(s.loc || "").match(/^(.*?)(?::(\d+)(?:-(\d+))?)?$/);
+      if (!m) return { ...s, x: W / 2, y: H / 2, reach: 0, target: 0, heat: 0 };
       const path = norm(m[1]); const from = Number(m[2] || 1); const to = Math.max(from, Number(m[3] || from));
       const hit = bars.filter((b) => norm(b.path) === path && b.to >= from && b.from <= to);
       const row = bars[0]?.h || 6;

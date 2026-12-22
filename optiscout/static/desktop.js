@@ -27,10 +27,11 @@ window.optiscoutDesk = (ctx) => {
     dk_old_title: "这是以前的检查", dk_old_body: "想直接在窗口里试改，请先重新检查一遍。", dk_recheck: "重新检查",
     dk_dry_title: "只看了本机概况", dk_dry_body: "还没有调用模型，所以没有建议。", dk_dry_go: "用模型检查",
     dk_problem: "没有完成", dk_dismiss: "知道了",
-    dk_err_net: "连不上本地服务。请关闭窗口后重新打开。", dk_err_ticket: "等得太久，确认已过期。请再点一次。",
+    dk_job_lost: "找不到这次任务。请重新打开窗口，查看运行记录。", dk_err_net: "连不上本地服务。请关闭窗口后重新打开。", dk_err_ticket: "等得太久，确认已过期。请再点一次。",
     dk_stage: { prepared: "待你确认", running: "试改中", ready: "等你决定", applied: "已写入项目", rolled_back: "已撤销", discarded: "已放弃", failed: "没改成", cancelled: "已停止" },
     dk_prep_title: "看一眼方案，再开始试改",
     dk_mode_git: "改动在独立副本里进行，你的当前分支不受影响。", dk_mode_folder: "先在副本里改，你确认后才写回，原文件会自动备份。",
+    dk_approve: "确认试改范围和命令", dk_commands: "以下命令会在本机运行。请确认内容可信，副本无法隔离命令对其他文件或网络的访问。", dk_expired_plan: "方案已变化或尚未加载完整，请重新查看方案。", dk_limit_undo: "普通文件夹可在关闭本窗口前撤销写入。",
     dk_run_fix: "开始试改", dk_drop: "不做了",
     dk_run_title: "正在试改", dk_run_body: "在副本里改代码、跑检查，再请模型复核。可以先去看别的。", dk_elapsed: "已用",
     dk_ready_title: "改好了，看看要不要用",
@@ -40,7 +41,7 @@ window.optiscoutDesk = (ctx) => {
     dk_manual: "写入前请自己确认",
     dk_ask_apply: (n) => `把改动写入 ${n}？`, dk_ask_apply_git: "会快进合并到当前分支，不会推送。请先提交或收起手头没提交的改动。", dk_ask_apply_folder: "原文件会先备份，写入后可以撤销。",
     dk_changed: "改动内容和刚才看到的不一样了。请重新看一遍再写入。",
-    dk_applied_title: "已写入项目", dk_applied_folder: "想反悔可以撤销，会恢复成原来的文件。", dk_undo: "撤销写入",
+    dk_applied_title: "已写入项目", dk_applied_folder: "关闭窗口前可以撤销，恢复原来的文件。", dk_undo: "撤销写入",
     dk_applied_git: "已合并到当前分支，没有推送。临时副本已清理。", dk_applied_git_left: "已合并到当前分支，没有推送。临时副本没清理干净，不影响使用。",
     dk_ask_undo: "恢复成写入之前的文件？", dk_ask_undo_body: "如果你在写入后又改过这些文件，会停下来，不会覆盖。", dk_ask_undo_ok: "恢复",
     dk_undone: "已恢复原来的文件。", dk_dropped: "已放弃，项目文件没有动过。",
@@ -55,7 +56,7 @@ window.optiscoutDesk = (ctx) => {
     dk_m_on: "可用", dk_m_off: "没找到", dk_m_unset: "未设置", dk_m_set: "设置", dk_m_test: "测试", dk_m_testing: "正在测试…",
     dk_m_save: "保存", dk_m_saving: "正在保存…", dk_m_saved: "已保存", dk_m_url: "服务地址", dk_m_model: "模型名称", dk_m_key: "API 密钥",
     dk_m_key_keep: (h) => `已保存（${h}），留空就不改`, dk_m_key_ph: "只存在这台电脑上，不写进记录", dk_m_preset: "常用服务", dk_m_use: "用它来",
-    dk_m_need: "请填写模型名称。", dk_m_ms: (n) => `连接成功，用时 ${n} 毫秒`,
+    dk_m_local: "本机检查通过，未向模型发送请求。", dk_m_url_need: "请填写服务地址。", dk_m_need: "请填写模型名称。", dk_m_ms: (n) => `连接成功，用时 ${n} 毫秒`,
     plan_empty_body: "在“建议”页点“试改这条”，写好的方案会记在这里。",
   });
   Object.assign(ctx.I18N.en, {
@@ -81,10 +82,11 @@ window.optiscoutDesk = (ctx) => {
     dk_old_title: "This is an earlier check", dk_old_body: "Check the project again to try changes from this window.", dk_recheck: "Check again",
     dk_dry_title: "Local overview only", dk_dry_body: "No model was used, so there are no suggestions.", dk_dry_go: "Check with a model",
     dk_problem: "Not finished", dk_dismiss: "Dismiss",
-    dk_err_net: "Can't reach the local service. Close the window and open it again.", dk_err_ticket: "The confirmation expired. Click once more.",
+    dk_job_lost: "Task not found. Reopen the window to check its history.", dk_err_net: "Can't reach the local service. Close the window and open it again.", dk_err_ticket: "The confirmation expired. Click once more.",
     dk_stage: { prepared: "Needs your OK", running: "Trying", ready: "Your decision", applied: "Applied", rolled_back: "Undone", discarded: "Discarded", failed: "Didn't work", cancelled: "Stopped" },
     dk_prep_title: "Read the plan, then start",
     dk_mode_git: "Changes are made in a separate copy. Your current branch isn't touched.", dk_mode_folder: "Changes are made in a copy and written back only when you confirm. Originals are backed up.",
+    dk_approve: "Review scope and commands", dk_commands: "These commands run on this PC. Only approve trusted commands. A project copy does not isolate other files or network access.", dk_expired_plan: "The plan changed or has not loaded yet. Review it again.", dk_limit_undo: "Folder changes can be undone until you close this window.",
     dk_run_fix: "Start", dk_drop: "Never mind",
     dk_run_title: "Trying the change", dk_run_body: "Editing a copy, running checks, then asking a model to review. You can look around meanwhile.", dk_elapsed: "Elapsed",
     dk_ready_title: "Done. Do you want to use it?",
@@ -94,7 +96,7 @@ window.optiscoutDesk = (ctx) => {
     dk_manual: "Check these yourself before applying",
     dk_ask_apply: (n) => `Apply the changes to ${n}?`, dk_ask_apply_git: "This fast-forwards your current branch. Nothing is pushed. Commit or stash other changes first.", dk_ask_apply_folder: "Originals are backed up first, and you can undo this.",
     dk_changed: "The changes differ from what you just read. Please look again before applying.",
-    dk_applied_title: "Applied to the project", dk_applied_folder: "Undo restores the original files.", dk_undo: "Undo",
+    dk_applied_title: "Applied to the project", dk_applied_folder: "Undo is available until you close this window.", dk_undo: "Undo",
     dk_applied_git: "Merged into your current branch. Nothing was pushed, and the temporary copy is gone.", dk_applied_git_left: "Merged into your current branch. Nothing was pushed. The temporary copy couldn't be fully removed.",
     dk_ask_undo: "Restore the original files?", dk_ask_undo_body: "If you've edited these files since, nothing will be overwritten.", dk_ask_undo_ok: "Restore",
     dk_undone: "The original files are back.", dk_dropped: "Discarded. Project files were never touched.",
@@ -109,7 +111,7 @@ window.optiscoutDesk = (ctx) => {
     dk_m_on: "Available", dk_m_off: "Not found", dk_m_unset: "Not set up", dk_m_set: "Set up", dk_m_test: "Test", dk_m_testing: "Testing…",
     dk_m_save: "Save", dk_m_saving: "Saving…", dk_m_saved: "Saved", dk_m_url: "Service URL", dk_m_model: "Model name", dk_m_key: "API key",
     dk_m_key_keep: (h) => `Saved (${h}). Leave empty to keep it`, dk_m_key_ph: "Stays on this PC, never written to records", dk_m_preset: "Common services", dk_m_use: "Use it to",
-    dk_m_need: "Enter a model name.", dk_m_ms: (n) => `Connected in ${n} ms`,
+    dk_m_local: "Local check passed. No request was sent to a model.", dk_m_url_need: "Enter a service URL.", dk_m_need: "Enter a model name.", dk_m_ms: (n) => `Connected in ${n} ms`,
     plan_empty_body: "Choose “Try this change” on a suggestion and the plan will show up here.",
   });
 
@@ -142,19 +144,25 @@ window.optiscoutDesk = (ctx) => {
         body: method === "POST" ? JSON.stringify(body || {}) : undefined,
       });
     } catch { throw new Error(T("dk_err_net")); }
-    const d = await r.json().catch(() => ({}));
+    const d = await r.json().catch(() => null);
+    if (!d || typeof d !== "object") throw new Error(T("dk_err_net"));
     if (!r.ok) { const e = new Error(r.status === 403 ? T("dk_err_ticket") : d.error || String(r.status)); e.http = r.status; throw e; }
     return d;
   }
 
   const btn = (act, label, opt = {}) => `<button type="button" class="btn ${opt.cls || ""}" data-act="d-${act}"${opt.id ? ` data-id="${esc(opt.id)}"` : ""}${opt.disabled ? " disabled" : ""}${opt.tip ? ` title="${esc(opt.tip)}"` : ""}>${opt.busy ? '<i class="spin" aria-hidden="true"></i>' : ""}${esc(label)}</button>`;
 
-  function fail(run, message) { D.problem = { run, message }; ctx.redraw(); }
+  function fail(run, message) {
+    D.problem = { run, message }; ctx.redraw();
+    const banner = $("#banner");
+    if (S.current === run && banner?.querySelector(".notice.bad")) banner.scrollIntoView({ block: "nearest" });
+    else toast(message);
+  }
 
   // 窗口内的任务会随窗口一起停止，所以有任务时要让原生窗口在关闭前提醒。
   let working = false;
   function tellShell() {
-    const now = !!D.preparing || [...D.jobs.values(), ...D.fixes.values()].some(live);
+    const now = D.starting || !!D.preparing || [...D.jobs.values(), ...D.fixes.values()].some((x) => live(x) || x.busy);
     if (now !== working) { working = now; shell.postMessage(now ? "working" : "idle"); }
   }
 
@@ -175,7 +183,8 @@ window.optiscoutDesk = (ctx) => {
       D.onAnswer = (value) => { D.onAnswer = null; resolve(value); };
       show("ask", `${head(title)}<div class="ask">${lines.filter(Boolean).map((x) => (Array.isArray(x) ? `<ul class="ask-files">${x.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul>` : `<p>${esc(x)}</p>`)).join("")}</div>
         <footer>${btn("no", back || T("dk_cancel"))}${btn("yes", ok, { cls: "primary" })}</footer>`);
-      $('[data-act="d-yes"]', dlg())?.focus();
+      $('[data-act="d-no"]', dlg())?.focus({ preventScroll: true });
+      dlg().scrollTop = 0;
     });
   }
   function answer(value) {
@@ -245,8 +254,13 @@ window.optiscoutDesk = (ctx) => {
     back?.focus();
     if (key[2] && typeof caret === "number") back?.setSelectionRange(caret, caret);
   }
+  function selectTarget(path) {
+    if (path !== D.form.target) D.form.cmd = "";
+    D.form.target = path;
+    D.form.error = "";
+  }
   function openNew(target) {
-    if (target) D.form.target = target;
+    if (target) selectTarget(target);
     D.form.error = "";
     if ($("[data-desk-home]")) { drawForm(); $("[data-desk-home] .blank")?.focus(); return; }
     show("new", head(T("dk_new")) + formHtml());
@@ -261,11 +275,11 @@ window.optiscoutDesk = (ctx) => {
     const body = { target: f.target, goal: f.goal, allow_network: online };
     if (online && f.goal === "speed" && f.cmd.trim()) body.profile_cmd = f.cmd.trim();
     const reopen = (error = "") => {
-      D.starting = false;
+      D.starting = false; tellShell();
       if (fromDialog && D.dialog !== "new") openNew();
       f.error = error; drawForm();
     };
-    f.error = ""; D.starting = true; drawForm();
+    f.error = ""; D.starting = true; tellShell(); drawForm();
     try {
       let job = await call("POST", "jobs/analyze", body);
       if (job.status === "needs_confirmation") {
@@ -283,6 +297,18 @@ window.optiscoutDesk = (ctx) => {
 
   // ---------- 任务轮询 ----------
   let timer = 0;
+  async function jobStatus(job) {
+    try {
+      const state = await call("GET", `jobs/${job.job_id}`);
+      job.offline = false;
+      return state;
+    } catch (e) {
+      if (e.http === 404 || e.http === 403) return { status: "failed", detail_zh: T("dk_job_lost") };
+      if (!job.offline) toast(e.message);
+      job.offline = true;
+      return null;
+    }
+  }
   async function tick() {
     tellShell();
     clearTimeout(timer);
@@ -291,18 +317,22 @@ window.optiscoutDesk = (ctx) => {
     let changed = false;
     try {
       for (const job of [...D.jobs.values()].filter(live)) {
-        const v = await call("GET", `jobs/${job.job_id}`).catch(() => null);
+        const v = await jobStatus(job);
         if (!v || v.status === "running" || v.status === "cancelling") continue;
         Object.assign(job, v); changed = true;
         if (v.status === "done") toast(`${job.project} · ${T("dk_done_run")}`);
+        else if (v.status === "failed") fail(job.run_id, v.detail_zh || T("dk_problem"));
       }
       for (const fix of [...D.fixes.values()].filter(live)) {
-        const v = await call("GET", `jobs/${fix.job.job_id}`).catch(() => null);
+        const v = await jobStatus(fix.job);
         if (!v || v.status === "running" || v.status === "cancelling") continue;
         fix.message = v.detail_zh; changed = true;
         if (v.status !== "done") { fix.status = v.status; continue; }
         try {
-          fix.result = await call("GET", resultPath(fix));
+          const result = await call("GET", resultPath(fix));
+          if (result.status !== "ready_to_apply" || !result.apply_token || !Array.isArray(result.diffs) || !result.diffs.length)
+            throw new Error(T("dk_changed"));
+          fix.result = result;
           fix.status = "ready";
           toast(T("dk_done_fix"));
         } catch (e) { fix.status = "failed"; fix.message = e.message; }
@@ -342,23 +372,38 @@ window.optiscoutDesk = (ctx) => {
 
   async function act(fix, work) {
     if (!fix || fix.busy) return;
-    fix.busy = true; D.problem = null; ctx.redraw();
+    fix.busy = true; D.problem = null; tellShell(); ctx.redraw();
     try { await work(); } catch (e) { fail(fix.run, e.message); }
-    fix.busy = false;
+    fix.busy = false; tellShell();
     await ctx.refresh(); ctx.redraw();
   }
   const runFix = (fix) => act(fix, async () => {
+    const card = fix.card;
+    const plan = S.view?.plans?.find((p) => p.id === fix.pid);
+    if (S.current !== fix.run || !ctx.canRun(S.view) || !plan || plan.content_digest !== card.content_digest ||
+        !["pending", "draft"].includes(plan.status)) throw new Error(T("dk_expired_plan"));
+    const commands = card.commands_to_run.map((x) => x.cmd);
+    const lines = [card.target, card.title_zh, T("plan_scope_title"), card.allowed_scope];
+    if (card.allow_delete.length) lines.push(T("plan_allow_delete"), card.allow_delete);
+    if (commands.length) lines.push(T("dk_commands"), commands);
+    if (card.has_comparison) lines.push(T("plan_compare_caution"));
+    if (!commands.length && !card.has_comparison) lines.push(T("dk_checks_no"));
+    if (!await ask({ title: T("dk_approve"), lines, ok: T("dk_run_fix") })) return;
     // 方案可能看了很久，开始前换一张新的确认令牌。
     const fresh = await call("GET", resultPath(fix));
+    if (fresh.status !== "prepared" || fresh.content_digest !== card.content_digest || !fresh.confirm_token)
+      throw new Error(T("dk_expired_plan"));
     fix.job = await call("POST", "fixes/run", { ...fixIds(fix), confirm_token: fresh.confirm_token });
     fix.status = "running"; fix.since = Date.now();
     tick();
   });
   const isGit = (fix) => fix.card.workspace_mode === "git_worktree";
   const applyFix = (fix) => act(fix, async () => {
-    if (!await ask({ title: T("dk_ask_apply", S.view?.project_name || ""), lines: [fix.result.diffs.map((d) => d.file), T(isGit(fix) ? "dk_ask_apply_git" : "dk_ask_apply_folder")], ok: T("dk_apply") })) return;
+    if (!await ask({ title: T("dk_ask_apply", S.view?.project_name || ""), lines: [fix.card.target, fix.result.diffs.map((d) => d.file), T(isGit(fix) ? "dk_ask_apply_git" : "dk_ask_apply_folder"), !isGit(fix) && T("dk_limit_undo")], ok: T("dk_apply") })) return;
     const fresh = await call("GET", resultPath(fix));
-    if (JSON.stringify(fresh.diffs) !== JSON.stringify(fix.result.diffs)) { fix.result = fresh; throw new Error(T("dk_changed")); }
+    if (fresh.status !== "ready_to_apply" || !fresh.apply_token) throw new Error(T("dk_changed"));
+    const reviewed = (r) => JSON.stringify([r.diffs, r.checks, r.review, r.metrics_compare]);
+    if (reviewed(fresh) !== reviewed(fix.result)) { fix.result = fresh; throw new Error(T("dk_changed")); }
     fix.delivery = await call("POST", "fixes/apply", { ...fixIds(fix), apply_token: fresh.apply_token });
     fix.status = "applied";
   });
@@ -390,7 +435,8 @@ window.optiscoutDesk = (ctx) => {
       const line = raw.replace(/\r$/, "");
       const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
       if (h) { a = Number(h[1]); b = Number(h[2]); on = true; rows.push(["hunk", "", "", h[3].trim()]); continue; }
-      if (!on || line.startsWith("\\")) continue;
+      if (!on) continue;
+      if (line.startsWith("\\")) { rows.push(["hunk", "", "", line]); continue; }
       if (line[0] === "+") rows.push(["add", "", b++, line.slice(1)]);
       else if (line[0] === "-") rows.push(["del", a++, "", line.slice(1)]);
       else rows.push(["ctx", a++, b++, line.slice(1)]);
@@ -447,7 +493,7 @@ window.optiscoutDesk = (ctx) => {
     if (fix.status === "ready") {
       const r = fix.result;
       const bad = (r.checks || []).filter((c) => !c.ok).length;
-      const sum = (k) => r.diffs.reduce((n, d) => n + d[k], 0);
+      const sum = (k) => r.diffs.reduce((n, d) => n + (Number(d[k]) || 0), 0);
       const note = `<span class="fix-facts"><span>${esc(T("dk_files_n", r.diffs.length))} <span class="plus">+${sum("added")}</span> <span class="minus">−${sum("deleted")}</span></span><span class="${bad ? "danger-txt" : ""}">${esc(bad ? T("dk_checks_bad", bad) : r.checks?.length ? T("dk_checks_ok", r.checks.length) : T("dk_checks_no"))}</span>${r.review?.verdict ? `<span>${esc(sub("dk_review", r.review.verdict))}</span>` : ""}</span>`;
       return out("ok", T("dk_ready_title"), note, b("drop", T("dk_discard"), { cls: "quiet" }) + b("apply", T("dk_apply"), { cls: "primary big" }),
         metricHtml(r.metrics_compare) + (r.review?.review_mode === "same_family_independent" ? `<p class="next-hint">${esc(T("dk_same_family"))}</p>` : ""));
@@ -467,7 +513,10 @@ window.optiscoutDesk = (ctx) => {
 
   // ---------- 模型 ----------
   async function loadModels() {
+    if (D.loadingModels) return;
+    D.loadingModels = true;
     try { D.models = await call("GET", "providers"); D.modelsError = ""; } catch (e) { D.modelsError = e.message; }
+    D.loadingModels = false;
     drawForm();
     if (dlg().open && D.dialog === "models" && !D.edit.busy) drawModels();
   }
@@ -477,14 +526,14 @@ window.optiscoutDesk = (ctx) => {
     const keyed = API_NAMES.has(p.name);
     const editable = keyed || p.name === "magpie";
     const state = p.configured ? "on" : editable ? "unset" : "off";
-    const field = (k, label, ph, type = "text") => `<label><span>${esc(label)}</span><input data-desk="m-${k}" type="${type}" spellcheck="false" autocomplete="off" value="${esc(e.values[k] || "")}" placeholder="${esc(ph)}"></label>`;
+    const field = (k, label, ph, type = "text") => `<label><span>${esc(label)}</span><input data-desk="m-${k}" type="${type}" spellcheck="false" autocomplete="off" value="${k === "api_key" ? "" : esc(e.values[k] || "")}" placeholder="${esc(ph)}"></label>`;
     let more = mine ? modelStatus() : "";
     if (mine && e.use) {
       more = `<div class="m-form">
         ${p.name === "openai_compat" ? `<div class="m-presets"><span>${esc(T("dk_m_preset"))}</span>${PRESETS.map(([n, url]) => `<button type="button" class="link-btn" data-act="d-preset" data-id="${esc(url)}">${esc(n)}</button>`).join("")}</div>` : ""}
-        ${p.name === "openai_compat" ? field("base_url", T("dk_m_url"), "https://…/v1") : p.name === "magpie" ? field("base_url", T("dk_m_url"), "http://127.0.0.1:3425") : ""}
+        ${keyed ? field("base_url", T("dk_m_url"), "https://…/v1") : p.name === "magpie" ? field("base_url", T("dk_m_url"), "http://127.0.0.1:3425") : ""}
         ${field("model", T("dk_m_model"), "")}
-        ${keyed ? field("api_key", T("dk_m_key"), p.key_hint ? T("dk_m_key_keep", p.key_hint) : T("dk_m_key_ph"), "password") : ""}
+        ${keyed ? field("api_key", T("dk_m_key"), p.key_hint && e.values.base_url === p.base_url ? T("dk_m_key_keep", p.key_hint) : T("dk_m_key_ph"), "password") : ""}
         <div class="m-use"><span>${esc(T("dk_m_use"))}</span>${ROLES.map((r) => `<label><input type="checkbox" data-desk="use" value="${r}"${e.use.has(r) ? " checked" : ""}>${esc(sub("dk_m_roles", r))}</label>`).join("")}</div>
         ${more}<div class="fix-acts">${btn("msave", T("dk_m_save"), { cls: "primary", disabled: e.busy })}${btn("mtest", T("dk_m_test"), { id: p.name, disabled: e.busy })}</div></div>`;
     }
@@ -507,34 +556,47 @@ window.optiscoutDesk = (ctx) => {
       <h3>${esc(T("dk_m_who"))}</h3><div class="m-roles">${ROLES.map((r) => `<label><span>${esc(sub("dk_m_roles", r))}</span><select data-desk="role" data-id="${r}"${D.edit.busy ? " disabled" : ""}>${options(m.roles[r])}</select></label>`).join("")}</div>
       <p class="nc-tip">${esc(T("dk_m_tip"))}</p>${D.edit.name ? "" : modelStatus()}
       <h3>${esc(T("dk_m_ways"))}</h3><div class="m-list">${list.map(modelRow).join("")}</div>`);
+    const key = $('[data-desk="m-api_key"]', dlg());
+    if (key) key.value = D.edit.values.api_key || "";
+    if (D.edit.busy) for (const el of $$(".m-form input, .m-form button", dlg())) el.disabled = true;
     dlg().scrollTop = top;
   }
-  function openModels() { D.edit = noEdit(); drawModels(); loadModels(); }
+  function openModels() {
+    D.returnToNew = D.dialog === "new";
+    D.edit = noEdit(); drawModels();
+    if (!D.models) loadModels();
+  }
   function editModel(name) {
     if (D.edit.busy) return;
     if (D.edit.name === name && D.edit.use) { D.edit = noEdit(); drawModels(); return; }
     const used = ROLES.filter((r) => D.models.roles[r] === name);
     // 还没有可用模型时，默认三件事都交给它。
-    D.edit = { ...noEdit(), name, values: { model: provider(name)?.model || "" }, use: new Set(usable(D.models.roles.scout_analyst) ? used : ROLES) };
+    D.edit = { ...noEdit(), name, values: { model: provider(name)?.model || "", base_url: provider(name)?.base_url || "" }, use: new Set(usable(D.models.roles.scout_analyst) ? used : ROLES) };
     drawModels();
     $('[data-desk^="m-"]', dlg())?.focus();
   }
   const settings = () => Object.fromEntries(Object.entries(D.edit.values).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
   async function modelJob(text, work) {
     const edit = D.edit;
-    const draw = () => { if (dlg().open && D.dialog === "models") drawModels(); };
+    const draw = () => { if (dlg().open && D.dialog === "models" && D.edit === edit) drawModels(); };
     edit.busy = true; edit.status = { text }; draw();
     try { edit.status = await work(edit); } catch (e) { edit.status = { ok: false, text: e.message }; }
     edit.busy = false; draw(); drawForm();
   }
+  function validAddress() {
+    if (!D.edit.use || settings().base_url) return true;
+    D.edit.status = { ok: false, text: T("dk_m_url_need") }; drawModels(); return false;
+  }
   function testModel(name) {
     if (D.edit.name !== name) D.edit = { ...noEdit(), name };
+    if (!validAddress()) return;
     return modelJob(T("dk_m_testing"), async () => {
       const r = await call("POST", "providers/test", { name, settings: settings() });
-      return { ok: r.ok, text: r.ok ? T("dk_m_ms", r.latency_ms) : [r.message_zh, r.fix_hint_zh].filter(Boolean).join(" ") };
+      return { ok: r.ok, text: r.ok ? (API_NAMES.has(name) ? T("dk_m_ms", r.latency_ms) : T("dk_m_local")) : [r.message_zh, r.fix_hint_zh].filter(Boolean).join(" ") };
     });
   }
   function saveModel() {
+    if (!validAddress()) return;
     if (!settings().model) { D.edit.status = { ok: false, text: T("dk_m_need") }; drawModels(); return; }
     modelJob(T("dk_m_saving"), async (edit) => {
       D.models = await call("POST", "providers/save", { name: edit.name, settings: settings(), roles: Object.fromEntries([...edit.use].map((r) => [r, edit.name])) });
@@ -555,7 +617,7 @@ window.optiscoutDesk = (ctx) => {
   const clicks = {
     new: () => openNew(), close: hide, yes: () => answer(true), no: () => answer(false),
     pick: () => shell.postMessage("pick"),
-    target: (a) => { D.form.target = a.dataset.id; D.form.error = ""; drawForm(); },
+    target: (a) => { selectTarget(a.dataset.id); drawForm(); },
     goal: (a) => { D.form.goal = a.dataset.id; drawForm(); },
     start, models: openModels, reload: () => { D.modelsError = ""; D.models = null; drawForm(); loadModels(); },
     shell: (a) => { hide(); shell.postMessage(a.dataset.mode); },
@@ -567,17 +629,35 @@ window.optiscoutDesk = (ctx) => {
     stopfix: (a) => stop(fixOf(a)),
     retry: async (a) => { const f = fixOf(a); await dropFix(f); if (f.status === "discarded") prepare(f.run, f.cid); },
     medit: (a) => editModel(a.dataset.id), mtest: (a) => testModel(a.dataset.id), msave: saveModel,
-    preset: (a) => { D.edit.values.base_url = a.dataset.id; drawModels(); $('[data-desk="m-model"]', dlg())?.focus(); },
+    preset: (a) => { changeAddress(a.dataset.id); drawModels(); $('[data-desk="m-model"]', dlg())?.focus(); },
   };
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-act^='d-']");
     if (a && !a.disabled) clicks[a.dataset.act.slice(2)]?.(a);
   });
+  function changeAddress(url) {
+    if (url === D.edit.values.base_url) return;
+    D.edit.values.base_url = url;
+    D.edit.values.api_key = "";
+    D.edit.status = null;
+    const key = $('[data-desk="m-api_key"]', dlg());
+    if (key) {
+      const saved = provider(D.edit.name);
+      key.value = "";
+      key.placeholder = url === saved?.base_url && saved.key_hint ? T("dk_m_key_keep", saved.key_hint) : T("dk_m_key_ph");
+    }
+    $(".m-status", dlg())?.remove();
+  }
   document.addEventListener("input", (e) => {
     const k = e.target.dataset?.desk;
     if (k === "cmd") D.form.cmd = e.target.value;
     else if (k === "use") D.edit.use[e.target.checked ? "add" : "delete"](e.target.value);
-    else if (k?.startsWith("m-")) D.edit.values[k.slice(2)] = e.target.value;
+    else if (k === "m-base_url") changeAddress(e.target.value);
+    else if (k?.startsWith("m-")) {
+      D.edit.values[k.slice(2)] = e.target.value;
+      D.edit.status = null;
+      $(".m-status", dlg())?.remove();
+    }
   });
   document.addEventListener("change", (e) => { if (e.target.dataset?.desk === "role") setRole(e.target.dataset.id, e.target.value); });
   document.addEventListener("keydown", (e) => {
@@ -587,10 +667,16 @@ window.optiscoutDesk = (ctx) => {
     e.preventDefault(); next.focus(); next.click();
   });
   // 关闭事件会晚一拍到达。若此时已经打开了下一个对话框，就不要清掉它的状态。
-  dlg().addEventListener("close", () => { if (!dlg().open) { D.dialog = ""; D.onAnswer?.(false); } });
+  dlg().addEventListener("close", () => {
+    if (dlg().open) return;
+    const back = D.dialog === "models" && D.returnToNew;
+    D.dialog = ""; D.onAnswer?.(false);
+    D.edit = noEdit(); dlg().replaceChildren();
+    if (back) openNew();
+  });
 
   shell.addEventListener("message", ({ data }) => {
-    if (data.event === "picked") { if (data.path) { D.form.target = data.path; D.form.error = ""; } drawForm(); return; }
+    if (data.event === "picked") { if (data.path) selectTarget(data.path); drawForm(); return; }
     if (data.event === "started") { D.shellBusy = true; ctx.follow(data.id, data.mode === "preview" ? "overview" : "actions"); }
     else if (data.event === "done" || data.event === "error") { D.shellBusy = false; ctx.settle(data.event === "error"); }
     relabel(); drawForm();

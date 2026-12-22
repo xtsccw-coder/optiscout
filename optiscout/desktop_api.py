@@ -14,7 +14,7 @@ from urllib.parse import unquote
 from . import folder_fix
 from .autoconfig import build_local_config, detect_environment
 from .backends import Backend
-from .common import ROOT, check_path, config, digest, merge, read, resolve_role, save, validate_config, write_lock
+from .common import ROLE_GROUPS, ROOT, check_path, config, digest, merge, read, resolve_role, save, validate_config, write_lock
 from .evidence import directory, plain
 from .improve import adopt, discard, settings
 from .jobs import Job
@@ -32,8 +32,24 @@ def new_token():
     return secrets.token_urlsafe(32)
 
 
-def provider_view(cfg):
-    detected = detect_environment()
+def git_preview(raw, paths):
+    """Use Git's NUL-delimited scope for filenames, not locale-dependent quoted headers."""
+    chunks = [c for c in re.split(r"(?m)(?=^diff --git )", raw) if c]
+    names = list(paths)
+    diffs = []
+    for i, chunk in enumerate(chunks):
+        lines = chunk.splitlines()
+        name = names[i] if len(names) == len(chunks) else lines[0].removeprefix("diff --git ")
+        start = next((j for j, row in enumerate(lines) if row.startswith("@@ ")), len(lines))
+        diffs.append(dict(file=redact(name), diff=redact(chunk),
+                          added=sum(s.startswith("+") for s in lines[start:]),
+                          deleted=sum(s.startswith("-") for s in lines[start:])))
+    return diffs
+
+
+def provider_view(cfg, detected=None):
+    if detected is None:
+        detected = detect_environment()
     rows = []
     for name in sorted(CLI | set(ADAPTERS)):
         options = cfg["backends"].get(name, {})
@@ -41,13 +57,21 @@ def provider_view(cfg):
                    available=bool(detected.get(name, {}).get("available")))
         if name in ADAPTERS:
             try:
+                row["base_url"] = endpoint(options.get("base_url") or ADAPTERS[name].base)
                 key = key_for(name, options)
-                row["configured"] = bool(key or options.get("base_url")) and bool(row["model"])
                 row["key_hint"] = "…" + key[-4:] if len(key) > 4 else ""
-            except (ValueError, OSError):
+                # Use the same model and credential rules as the actual request.
+                ADAPTERS[name](options)
+                row["configured"] = True
+            except (ValueError, RuntimeError, OSError):
                 pass
         elif name == "magpie":
-            row["configured"] = bool(options.get("base_url") and row["model"])
+            from .backends import magpie_url
+            try:
+                row["base_url"] = magpie_url(options)
+                row["configured"] = bool(row["model"])
+            except ValueError:
+                pass
         else:
             row["configured"] = row["available"]
         rows.append(row)
@@ -75,9 +99,6 @@ def parse_settings(name, body):
         raise ValueError("密钥格式无效")
     if "base_url" in clean:
         clean["base_url"] = endpoint(clean["base_url"])
-    if name == "magpie":
-        from .backends import magpie_url
-        magpie_url(clean)
     for field in ("model", "effort"):
         if field in clean and (not isinstance(clean[field], str) or not re.fullmatch(
                 r"[\w][\w./:@,+-]{0,159}", clean[field])):
@@ -96,7 +117,20 @@ class DesktopApi:
         self.config_path = config_path or Path.home() / ".optiscout/config.local.json"
         self.jobs, self.runs, self.fixes, self.tokens = {}, {}, {}, {}
         self.lock = threading.RLock()
+        self.jobs_lock = threading.Lock()
         self.closed = False
+        self.defaults = None
+
+    def _first_use(self, detected=None):
+        """Use the same provider choices in the form, confirmation and job."""
+        if self.defaults is not None or self.config_path.exists() or self.cfg["roles"].get("analyst") != "codex_exec":
+            return
+        patch, _ = build_local_config(detect_environment() if detected is None else detected)
+        self.defaults = patch or {}
+        if patch:
+            merge(self.cfg, copy.deepcopy(patch))
+            for alias, group in ROLE_GROUPS.items():
+                self.cfg["roles"][alias] = self.cfg["roles"][group]
 
     def authorized(self, supplied):
         return (not self.closed and isinstance(supplied, str) and supplied.isascii()
@@ -106,7 +140,8 @@ class DesktopApi:
         with self.lock:
             self.closed = True
             self.tokens.clear()
-            jobs = list(self.jobs.values())
+            with self.jobs_lock:
+                jobs = list(self.jobs.values())
         for job in jobs:
             if not job.finished.is_set():
                 job.cancel()
@@ -136,8 +171,19 @@ class DesktopApi:
             return dict(ok=True, latency_ms=0, model_used="fake", message_zh="离线模拟通过", fix_hint_zh="")
         options, key = parse_settings(name, body)
         merged = dict(self.cfg["backends"].get(name, {}), **options)
+        if name == "magpie":
+            from .backends import magpie_url
+            magpie_url(merged)
+            if not merged.get("model"):
+                raise ValueError("请填写模型名称")
+        def changed_endpoint(previous):
+            if name not in ADAPTERS or "base_url" not in options:
+                return False
+            previous_url = previous.get("base_url") or ADAPTERS[name].base
+            return options["base_url"] != previous_url.rstrip("/")
+
         if not save_config:
-            if "base_url" in options and options["base_url"] != self.cfg["backends"].get(name, {}).get("base_url"):
+            if changed_endpoint(self.cfg["backends"].get(name, {})):
                 merged.pop("api_key", None)
                 merged.pop("api_key_env", None)
             start = time.monotonic()
@@ -159,10 +205,10 @@ class DesktopApi:
             raise ValueError("请按体检、试改和复核选择通道")
         path = self.config_path
         with write_lock(path.parent):
-            patch = read(path) if path.exists() else {}
+            patch = read(path) if path.exists() else copy.deepcopy(self.defaults or {})
             patch.pop("schema_version", None)
             dest = patch.setdefault("backends", {}).setdefault(name, {})
-            if "base_url" in options and options["base_url"] != dest.get("base_url"):
+            if changed_endpoint(dest):
                 dest.pop("api_key_env", None)
                 dest.pop("api_key", None)
             dest.update(options)
@@ -203,26 +249,19 @@ class DesktopApi:
                                 or any(c in cmd for c in "\0\r\n") or redact(cmd) != cmd):
             raise ValueError("请为性能分析提供一条可核对的单行测速命令")
         if network:
+            self._first_use()
             challenge = self.confirm("analyze", body, f"分析 {root}，可能外发源码并消耗额度。" +
                                      (f"还将在项目中执行 {cmd}" if cmd else ""))
             if challenge:
                 return challenge
         cfg = copy.deepcopy(self.cfg)
-        if network and not self.config_path.exists() and self.cfg["roles"].get("analyst") == "codex_exec":
-            detected, _ = build_local_config(detect_environment())
-            if detected:
-                for alias in ("analyst", "scout", "judge", "planner", "executor"):
-                    cfg["roles"].pop(alias, None)
-                merge(cfg, detected)
-                from .common import ROLE_GROUPS
-                for alias, group in ROLE_GROUPS.items():
-                    cfg["roles"][alias] = cfg["roles"][group]
         if not network and cfg["roles"].get("executor") == "fake":
             cfg["desktop_edits"] = True
         folder = new_run(cfg, root)
         opts = dict(target=str(root), offline=not network, goal=goal, profile_cmd=cmd, baseline=bool(cmd))
         job = Job(dict(action="analyze", folder=str(folder), config=cfg, options=opts))
-        self.jobs[job.id] = job
+        with self.jobs_lock:
+            self.jobs[job.id] = job
         self.runs[folder.name] = dict(job=job, folder=folder, cfg=cfg, offline=not network, root=root)
         return job.view()
 
@@ -251,6 +290,8 @@ class DesktopApi:
         return dict(run_id=folder.name, plan_id=pid, confirm_token=self.ticket("fix", binding),
                     title_zh=doc["title"], summary_zh=doc["goal"], files_to_touch=doc["files"],
                     allowed_scope=doc["allowed_scope"], workspace_mode=mode,
+                    allow_delete=doc.get("allow_delete", []), has_comparison=bool(doc.get("comparison")),
+                    content_digest=doc["content_digest"], target=str(record["root"]),
                     commands_to_run=[dict(cmd=c, explain_zh=n or k) for k, c, n in plan_command_items(doc)],
                     risks_zh=doc.get("warnings", []) + doc["prohibitions"],
                     manual_acceptance=doc.get("manual_acceptance", []))
@@ -275,7 +316,8 @@ class DesktopApi:
             raise ValueError("方案已经执行")
         job = Job(dict(action="fix", folder=str(folder), config=fix["cfg"], doc=doc,
                        mode=fix["mode"], offline=fix["offline"]))
-        self.jobs[job.id] = job
+        with self.jobs_lock:
+            self.jobs[job.id] = job
         fix.update(job=job, status="running")
         return job.view()
 
@@ -284,7 +326,7 @@ class DesktopApi:
         job, folder, doc = fix["job"], fix["folder"], fix["doc"]
         if fix["status"] == "prepared":
             # 看方案可能超过五分钟。重新签发确认令牌，仍绑定同一份方案，不必花额度重写。
-            return dict(job.view(), status="prepared",
+            return dict(job.view(), status="prepared", content_digest=doc["content_digest"],
                         confirm_token=self.ticket("fix", digest([str(folder), pid, doc["content_digest"]])))
         if job.status != "done" and fix["status"] != "discarded":
             return dict(job.view(), status=job.status)
@@ -299,20 +341,14 @@ class DesktopApi:
                 data.get("content_digest") != doc["content_digest"] or data.get("tamper_warning")):
             raise ValueError("结果未能通过完整性检查")
         if git_mode:
-            _, sha, raw = final_diff(path / "worktree", doc, settings(fix["cfg"]), data["final_commit"])
+            checked, sha, raw = final_diff(path / "worktree", doc, settings(fix["cfg"]), data["final_commit"])
             if sha != data["diff_sha256"]:
                 raise ValueError("差异已经变化，请重新试改")
-            diffs = []
-            for chunk in re.split(r"(?m)(?=^diff --git )", raw):
-                if chunk:
-                    lines = chunk.splitlines()
-                    diffs.append(dict(file=lines[0].partition(" b/")[2], diff=redact(chunk),
-                                      added=sum(s.startswith("+") and not s.startswith("+++") for s in lines),
-                                      deleted=sum(s.startswith("-") and not s.startswith("---") for s in lines)))
+            diffs = git_preview(raw, checked["files"])
         else:
             if Path(data["target"]).resolve() != fix["root"]:
                 raise ValueError("目标项目已经变化")
-            diffs = data["diffs"]
+            diffs = folder_fix.preview(folder, doc, fix["cfg"], data)
         metrics = [r["metric"] for r in data.get("rounds", []) if r.get("kept") and r.get("metric") is not None]
         metric = doc.get("metric", {})
         comparison = None
@@ -372,23 +408,27 @@ class DesktopApi:
             raise PermissionError("缺少或无效的桌面会话令牌")
         if not isinstance(body, dict):
             raise ValueError("请求必须是 JSON 对象")
+        # A slow planner or provider test must not block progress or cancellation of other jobs.
+        job_path = re.fullmatch(r"/api/v2/jobs/([a-f0-9]{32})(/cancel)?", path)
+        if job_path and method == ("POST" if job_path[2] else "GET"):
+            with self.jobs_lock:
+                job = self.jobs[job_path[1]]
+            return job.cancel() if job_path[2] else job.view()
         with self.lock:
             if self.closed:
                 raise PermissionError("桌面会话已关闭")
             if method == "GET":
                 if path == "/api/v2/providers":
-                    return provider_view(self.cfg)
+                    detected = detect_environment()
+                    self._first_use(detected)
+                    return provider_view(self.cfg, detected)
                 if found := re.fullmatch(r"/api/v2/fixes/([^/]+)/([^/]+)/result", path):
                     return self.result(*map(unquote, found.groups()))
-                if found := re.fullmatch(r"/api/v2/jobs/([a-f0-9]{32})", path):
-                    return self.jobs[found[1]].view()
             if method == "POST":
                 if path in ("/api/v2/providers/save", "/api/v2/providers/test"):
                     return self.provider(body, save_config=path.endswith("/save"))
                 if path == "/api/v2/jobs/analyze":
                     return self.analyze(body)
-                if found := re.fullmatch(r"/api/v2/jobs/([a-f0-9]{32})/cancel", path):
-                    return self.jobs[found[1]].cancel()
                 if path == "/api/v2/fixes/prepare":
                     return self.prepare(body)
                 if path == "/api/v2/fixes/run":

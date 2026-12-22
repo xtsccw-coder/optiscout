@@ -2,20 +2,20 @@
 
 [最新版本](https://github.com/xtsccw-coder/optiscout/releases/latest) · [MIT 许可证](LICENSE) · [安全问题报告](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [变更记录](CHANGELOG.md)
 
-先找出值得改的代码，再查标准库、现成库和同类项目，最后给出带出处的中文建议。完整侦察按 `scan → scout → report` 运行。之后可以定期巡逻，也可以让模型在独立副本里试改。**只有你运行 adopt，改动才会进入当前分支。工具不会推送。**
+先找出值得改的代码，再查标准库、现成库和同类项目，最后给出带出处的中文建议。完整侦察按 `scan → scout → report` 运行。之后可以定期巡逻，也可以让模型在独立副本里试改。**在桌面版确认「写入项目」或在命令行运行 `adopt` 后，试改才会进入项目。工具不会推送。**
 
 **权限提醒**　只读角色使用无写工具或只读沙箱。执行者只在独立工作树中获得写权限，程序仍会检查目标和运行目录的变化。发现改动会停止、报警、保留现场并作废该次答卷，绝不自动回滚。这是事后检测，不能阻止改动，也无法判定改动来自谁。运行期间请避免同时编辑目标。对于不可信项目，请先使用离线或预演模式。
 
 ## Windows 桌面版
 
-[下载安装包](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.0/optiscout-setup-x64.msi) · [下载免安装版](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.0/optiscout-windows-x64.zip)
+[下载安装包](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.1/optiscout-setup-x64.msi) · [下载免安装版](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.1/optiscout-windows-x64.zip)
 
 适用于 Windows 10 / 11 x64，内置 Python。窗口需要 Microsoft Edge WebView2 运行时。安装包只安装到当前用户，提供开始菜单入口，桌面快捷方式可选。免安装版请完整解压，再双击 **Optiscout.exe**，保留旁边的 `app` 文件夹。两个版本均未做代码签名。
 
-1. **选文件夹，点「开始检查」。** 可以全面检查，也可以只找现成库或只看提速。首次使用会探测 Codex CLI 和 agy，也可以在「模型」里填 API 密钥。只分析可信项目，注意源码外发和模型费用。
+1. **选文件夹，点「开始检查」。** 可以全面检查，也可以只找现成库或只看提速。首次使用会按顺序探测 Codex CLI、Claude Code 和 Gemini CLI，也可以在「模型」里填 API 密钥。只分析可信项目，注意源码外发和模型费用。
 2. **逐条看建议。** 上方的代码热场显示每条建议在项目里的位置，越热影响越大。左右方向键切换建议。
-3. **点「试改这条」。** 先看方案，再点「开始试改」。改动在独立副本里进行，项目文件不变。
-4. **看过改动再决定。** 点「写入项目」才会改动你的文件，不会推送。普通文件夹可以撤销写入，Git 项目用 Git 还原。
+3. **点「试改这条」。** 先看方案，再点「开始试改」，核对修改范围和将要执行的命令。试改使用独立副本，但命令仍能访问本机其他文件或网络，请只批准可信命令。
+4. **看过改动再决定。** 点「写入项目」才会改动你的文件，不会推送。普通文件夹可在关闭窗口前撤销写入，Git 项目用 Git 还原。
 
 没有账号可以先点「看示例报告」，示例使用模拟数据。「只看本机概况」不调用模型，把项目文件夹拖到 EXE 上效果相同。按 Ctrl+K 搜索历史记录。以前窗口里做的检查只能查看，想试改请重新检查一遍。
 
@@ -31,7 +31,7 @@ v0.2 增加三类标准 HTTP 模型通道。`openai_compat` 兼容 OpenAI、Deep
 
 ## 从源码运行和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.2.0 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.0/optiscout-0.2.0.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.2.1 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.1/optiscout-0.2.1.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
@@ -50,7 +50,7 @@ python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures
 python -B -m optiscout web --config tests/fixtures/fake.json --run runs/sample --browser
 ```
 
-在「建议」页点标题或「查看依据」，可以核对文件位置、代码和参考来源。按 Esc 回到列表。「方案」页列出改动范围、检查命令和审批状态。「概况」页提供语言统计、许可风险和原始记录。面板只读，复制命令后需在终端执行。
+在「建议」页点「查看依据」，可以核对文件位置、代码和参考来源。按 Esc 回到列表。「方案」页列出改动范围、检查命令和审批状态。「概况」页提供语言统计、许可风险和原始记录。面板只读，复制命令后需在终端执行。
 
 准备分析自己的项目时，运行 `python -B -m optiscout doctor` 检查环境。试改和采纳需要 Git，GitHub CLI 可选。Windows 源码版可双击 `optiscout.cmd` 打开面板，运行报错时会保留窗口。面板中复制的命令以 `optiscout` 开头，若未加入 PATH，请在源码目录中将它替换为 `python -B -m optiscout`。
 

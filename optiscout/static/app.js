@@ -2128,6 +2128,7 @@
     if (el.id === "projSel") { S.projFilter = el.value || ""; renderSidebar(); }
   });
   document.addEventListener("keydown", (e) => {
+    if (document.querySelector("dialog[open]")) return;
     if (e.key === "Escape") {
       if (S.drawer) { e.preventDefault?.(); closeDrawer(); return; }
       if ($("#sidebar")?.classList?.contains?.("open")) { e.preventDefault?.(); setSidebarOpen(false); $("[data-side-btn]")?.focus?.(); return; }
@@ -2143,8 +2144,19 @@
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
-      e.preventDefault(); setSidebarOpen(!$("#sidebar")?.classList?.contains?.("open")); return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !S.drawer) {
+      e.preventDefault();
+      const opened = $("#sidebar")?.classList?.contains?.("open");
+      setSidebarOpen(!opened);
+      if (opened) $("[data-side-btn]")?.focus?.();
+      return;
+    }
+    if (e.key === "Tab" && $("#sidebar")?.classList?.contains?.("open")) {
+      const nodes = $$("#sidebar input, #sidebar select, #sidebar button:not([disabled])").filter((n) => n.offsetParent !== null);
+      const first = nodes[0], last = nodes.at(-1);
+      if (first && e.shiftKey && e.target === first) { e.preventDefault(); last.focus(); }
+      else if (first && !e.shiftKey && e.target === last) { e.preventDefault(); first.focus(); }
+      return;
     }
     // 记录面板里用上下键选择
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target?.closest?.("#sidebar") && e.target.tagName !== "SELECT") {

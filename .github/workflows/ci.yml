@@ -31,7 +31,7 @@ jobs:
       - name: Compile Python modules
         run: python -B -m compileall -q optiscout
       - name: Check browser JavaScript
-        run: node --check optiscout/static/app.js
+        run: node --check optiscout/static/app.js && node --check optiscout/static/desktop.js && node --check optiscout/static/heat.js
       - name: Run the offline quick start
         run: python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures/fake.json --offline --run-dir runs/sample
       - name: Run offline test suite

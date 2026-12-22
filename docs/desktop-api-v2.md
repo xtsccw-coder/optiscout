@@ -10,7 +10,7 @@
 
 ## 模型通道
 
-`GET /api/v2/providers` 返回可用通道、模型名、密钥是否已配置和推荐角色，不会返回完整密钥。
+`GET /api/v2/providers` 返回可用通道、服务地址 `base_url`、模型名、密钥是否已配置和推荐角色，不会返回完整密钥。
 
 `POST /api/v2/providers/test` 请求示例是 `{"name":"openai_compat","settings":{"base_url":"http://127.0.0.1:11434/v1","model":"llama3"}}`。返回 `ok`、`latency_ms`、`model_used`、`message_zh` 和 `fix_hint_zh`。
 
@@ -26,7 +26,7 @@
 
 ## 试改和应用
 
-`POST /api/v2/fixes/prepare` 请求 `run_id` 和 `candidate_id`，返回计划编号、修改文件、验证命令、风险和 `workspace_mode`。Git 项目使用 `git_worktree`，普通文件夹使用 `local_backup_copy`。
+`POST /api/v2/fixes/prepare` 请求 `run_id` 和 `candidate_id`，返回计划编号、目标目录 `target`、摘要 `content_digest`、允许范围 `allowed_scope`、删除清单 `allow_delete`、验证命令 `commands_to_run`、原版对照标志 `has_comparison`、风险和 `workspace_mode`。窗口在试改前展示范围与实际命令，确认后再启动。Git 项目使用 `git_worktree`，普通文件夹使用 `local_backup_copy`。
 
 `POST /api/v2/fixes/run` 请求 `run_id`、`plan_id` 和 `confirm_token`，只接受当前桌面会话刚刚生成的计划。
 
@@ -34,7 +34,7 @@
 
 `POST /api/v2/fixes/apply` 会再次核对 Git HEAD、批准计划、差异摘要和验证记录。Git 成功后默认清理 worktree 和分支。普通文件夹先备份原文，再原子写回。
 
-`POST /api/v2/fixes/rollback` 只适用于普通文件夹，使用应用结果返回的 `rollback_token` 恢复备份。
+`POST /api/v2/fixes/rollback` 只适用于普通文件夹，使用应用结果返回的 `rollback_token` 恢复备份。仅在原窗口会话中可用。
 
 `POST /api/v2/fixes/discard` 删除尚未应用的试改副本，不会修改项目原文件。
 

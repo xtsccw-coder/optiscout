@@ -10,8 +10,9 @@ import unittest
 import urllib.parse
 from unittest.mock import patch
 
-from optiscout.common import ROOT
-from optiscout.desktop_api import new_token
+from optiscout.common import ROOT, config, read, save
+from optiscout.desktop_api import DesktopApi, git_preview, new_token, provider_view
+from optiscout.folder_fix import diff_rows
 from optiscout.scan import analyst_profile, outline, profile, _line_shape
 from optiscout.webui import STATIC_FILES, PanelServer, run_view
 from optiscout.winutil import find_codex, listening
@@ -54,6 +55,16 @@ def render(view, *, token="t" * 43, desktop=True, tab="actions"):
 class DesktopApiForUi(test_desktop_v2.DesktopV2):
     """只复用准备数据的方法，不重复跑父类用例。"""
 
+    def test_tampered_folder_preview_is_rejected(self):
+        ids, _ = self.prepare()
+        path = self.api.runs[ids["run_id"]]["folder"] / "improve" / ids["plan_id"] / "folder-result.json"
+        data = read(path)
+        data["diffs"][0]["diff"] = "unrelated text"
+        save(path, **data)
+        with self.assertRaisesRegex(ValueError, "预览"):
+            self.api.result(ids["run_id"], ids["plan_id"])
+        self.assertEqual(self.initial, self.file.read_bytes())
+
     def test_prepared_plan_gets_a_fresh_ticket(self):
         job = self.finish(self.post("jobs/analyze", target=str(self.target), allow_network=False))
         card = self.post("fixes/prepare", run_id=job["run_id"], candidate_id="C02")
@@ -63,6 +74,10 @@ class DesktopApiForUi(test_desktop_v2.DesktopV2):
         self.assertIn("%", route)
         fresh = self.api.dispatch("GET", route, {}, self.api.token)
         self.assertEqual(fresh["status"], "prepared")
+        self.assertEqual(fresh["content_digest"], card["content_digest"])
+        self.assertEqual(card["target"], str(self.target))
+        self.assertIn("main.py", card["allowed_scope"])
+        self.assertEqual(card["allow_delete"], [])
         self.assertNotEqual(fresh["confirm_token"], card["confirm_token"])
         self.finish(self.post("fixes/run", **ids, confirm_token=fresh["confirm_token"]))
         self.assertEqual(self.file.read_bytes(), self.initial)
@@ -108,6 +123,69 @@ class DesktopUi(LocalCase):
         self.assertIn("已停止", out["head"])
         self.assertIn("检查已停止", out["banner"])
         self.assertNotIn("st_cancelled", out["head"])
+
+
+class DesktopReview(LocalCase):
+    def test_diff_keeps_final_lines_separate(self):
+        diff = diff_rows({"main.py": "a = 1"}, {"main.py": "a = 2"})[0]
+        self.assertIn("-a = 1\n", diff["diff"])
+        self.assertIn("\n+a = 2\n", diff["diff"])
+        self.assertEqual((diff["added"], diff["deleted"]), (1, 1))
+
+    def test_git_uses_verified_filenames_and_counts_code_not_headers(self):
+        raw = 'diff --git "a/\\123" "b/\\123"\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n---i\n+++i\n'
+        row, = git_preview(raw, ["中文 名.py"])
+        self.assertEqual(row["file"], "中文 名.py")
+        self.assertEqual((row["added"], row["deleted"]), (1, 1))
+
+    def test_missing_key_is_not_a_ready_remote(self):
+        options = self.cfg["backends"]["openai_compat"]
+        options.update(model="demo", base_url="https://test.invalid/v1")
+        with patch("pathlib.Path.home", return_value=self.work):
+            def row():
+                return next(p for p in provider_view(self.cfg, {})["providers"] if p["name"] == "openai_compat")
+            self.assertFalse(row()["configured"])
+            self.assertEqual(row()["base_url"], options["base_url"])
+            options["base_url"] = "http://127.0.0.1:1234/v1"
+            self.assertTrue(row()["configured"])
+
+    @patch("optiscout.desktop_api.detect_environment", return_value={})
+    def test_magpie_existing_address_survives_role_only_save(self, _detect):
+        api = DesktopApi(self.cfg, config_path=self.work / "config.json")
+        self.addCleanup(api.close)
+        options = dict(base_url="http://127.0.0.1:2345", model="demo/model")
+        api.provider(dict(name="magpie", settings=options), save_config=True)
+        view = api.provider(dict(name="magpie", roles={"reviewer": "magpie"}), save_config=True)
+        self.assertEqual(view["roles"]["reviewer"], "magpie")
+        self.assertEqual(next(p for p in view["providers"] if p["name"] == "magpie")["base_url"], options["base_url"])
+        self.assertTrue(api.provider(dict(name="magpie"), save_config=False)["ok"])
+
+    def test_first_run_shows_the_roles_the_job_will_use(self):
+        detected = {"claude": {"available": True, "exe": "claude"},
+                    "gemini": {"available": True, "exe": "gemini"}}
+        api = DesktopApi(config(ROOT / "config.default.json"), config_path=self.work / "local.json")
+        self.addCleanup(api.close)
+        with patch("optiscout.desktop_api.detect_environment", return_value=detected):
+            view = api.dispatch("GET", "/api/v2/providers", {}, api.token)
+            self.assertEqual(view["roles"], dict(scout_analyst="claude", fixer="claude", reviewer="gemini"))
+            self.assertEqual(api.cfg["roles"]["analyst"], "claude")
+            self.assertFalse(api.config_path.exists())
+            saved = api.provider(dict(name="claude", roles={"reviewer": "claude"}), save_config=True)
+            self.assertEqual(set(saved["roles"].values()), {"claude"})
+
+    def test_cancel_is_not_queued_behind_model_work(self):
+        from unittest.mock import Mock
+        api = DesktopApi(self.cfg, config_path=self.work / "config.json")
+        job_id = "1" * 32
+        job = api.jobs[job_id] = Mock()
+        job.cancel.return_value = {"status": "cancelled"}
+        with api.lock:
+            worker = threading.Thread(target=api.dispatch, args=(
+                "POST", "/api/v2/jobs/" + job_id + "/cancel", {}, api.token))
+            worker.start()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            job.cancel.assert_called_once()
 
 
 class HeatField(LocalCase):

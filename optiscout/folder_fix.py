@@ -30,10 +30,33 @@ def diff_rows(before, after):
         old = before[name]
         lines = list(difflib.unified_diff(old.splitlines(True), text.splitlines(True),
                                            fromfile="a/" + name, tofile="b/" + name))
-        rows.append(dict(file=name, diff=redact("".join(lines)),
+        # Keep the last deletion and addition on separate rows, even without a final LF.
+        diff = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                       for line in lines)
+        rows.append(dict(file=name, diff=redact(diff),
                          added=sum(line.startswith("+") for line in lines[2:]),
                          deleted=sum(line.startswith("-") for line in lines[2:])))
     return rows
+
+
+def preview(folder, doc, cfg, evidence):
+    """Only display a diff of the exact bytes that apply() can still deliver."""
+    root = Path(evidence["target"]).resolve()
+    proposed = plain(directory(folder, doc["id"]) / "proposed")
+    before, after = {}, {}
+    for name, checks in evidence["changes"].items():
+        if name not in doc["files"]:
+            raise ValueError("变更不在批准清单中")
+        validate_path(root, doc, settings(cfg), name)
+        old = plain(_path(root, name)).read_bytes()
+        new = plain(_path(proposed, name)).read_bytes()
+        if sha(old) != checks["before"] or sha(new) != checks["after"]:
+            raise ValueError("原文件或试改副本已变化，请重新试改")
+        before[name], after[name] = old.decode("utf8"), new.decode("utf8")
+    diffs = diff_rows(before, after)
+    if not diffs or diffs != evidence["diffs"]:
+        raise ValueError("改动预览与试改副本不一致，请重新试改")
+    return diffs
 
 
 def run(folder, doc, cfg, offline):
