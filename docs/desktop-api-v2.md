@@ -4,7 +4,7 @@
 
 ## 会话和通用规则
 
-桌面子进程启动后，通过原生管道返回一次性 `session_token`。请求必须发送 `X-Optiscout-Session` 和 `Content-Type: application/json`。请求只接受 `127.0.0.1`，也会校验 `Origin`。写入、执行和应用操作没有令牌时返回 `403`。
+桌面子进程启动后，通过原生管道返回一次性 `session_token`。窗口只把令牌交给本机面板页，页面读取后立即从 `window` 上删除。请求必须发送 `X-Optiscout-Session` 和 `Content-Type: application/json`。请求只接受 `127.0.0.1`，也会校验 `Origin`。写入、执行和应用操作没有令牌时返回 `403`。
 
 确认令牌绑定请求内容和当前配置，五分钟后失效，使用一次后立即失效。所有路径必须是绝对路径，所有模型响应和日志都会先脱敏。
 
@@ -30,7 +30,7 @@
 
 `POST /api/v2/fixes/run` 请求 `run_id`、`plan_id` 和 `confirm_token`，只接受当前桌面会话刚刚生成的计划。
 
-`GET /api/v2/fixes/{run_id}/{plan_id}/result` 返回结构化差异、检查、指标和复核结论。复核结论包含 `verdict`、`review_mode`、`summary_zh` 和 `issues`。
+`GET /api/v2/fixes/{run_id}/{plan_id}/result` 返回结构化差异、检查、指标和复核结论。复核结论包含 `verdict`、`review_mode`、`summary_zh` 和 `issues`。计划还没开始试改时，每次查询都会返回新的 `confirm_token`，窗口刷新后可以接着操作。
 
 `POST /api/v2/fixes/apply` 会再次核对 Git HEAD、批准计划、差异摘要和验证记录。Git 成功后默认清理 worktree 和分支。普通文件夹先备份原文，再原子写回。
 

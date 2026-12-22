@@ -39,6 +39,8 @@ STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
     "index.html": "text/html",
     "app.js": "text/javascript",
+    "desktop.js": "text/javascript",
+    "heat.js": "text/javascript",
     "style.css": "text/css",
     "icon.svg": "image/svg+xml",
 }

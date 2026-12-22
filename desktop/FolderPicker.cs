@@ -29,7 +29,7 @@ internal static class FolderPicker
         void GetDisplayName(uint type, [MarshalAs(UnmanagedType.LPWStr)] out string name);
     }
 
-    internal static string Pick(IntPtr owner, bool online)
+    internal static string Pick(IntPtr owner, bool preview)
     {
         var dialog = (IFileDialog)new FileOpenDialog();
         try
@@ -37,8 +37,8 @@ internal static class FolderPicker
             uint options;
             dialog.GetOptions(out options);
             dialog.SetOptions(options | 0x20 | 0x40 | 0x800 | 0x02000000); // folders, filesystem, existing, no recent items
-            dialog.SetTitle(online ? "选择要交给模型分析的项目" : "选择项目文件夹 · 仅在本机查看");
-            dialog.SetOkButtonLabel(online ? "下一步" : "查看概况");
+            dialog.SetTitle(preview ? "选择项目文件夹 · 仅在本机查看" : "选择项目文件夹");
+            dialog.SetOkButtonLabel(preview ? "查看概况" : "选择");
             int result = dialog.Show(owner);
             if (result == unchecked((int)0x800704C7)) return null;
             Marshal.ThrowExceptionForHR(result);

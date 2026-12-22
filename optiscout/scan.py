@@ -407,13 +407,16 @@ def profile(root, cfg, exclude=None, *, compact=False):
                       "--ignore-submodules=all")) if repo else None, remotes=remotes))
     source = {}
     sizes = {}
+    shapes = []
     chars = 0
     skipped = []
     for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped, p["warnings"]):
         name = Path(rel).name
         lang = {"Dockerfile": "Dockerfile", "Makefile": "Makefile"}.get(name, LANG.get(Path(rel).suffix[1:].lower(), "其他"))
         counts = p["languages"].setdefault(lang, dict(files=0, lines=0))
-        n = len(text.splitlines())
+        rows = text.splitlines()
+        n = len(rows)
+        shapes.append((rel, bytes(map(_line_shape, rows))))
         counts["files"] += 1
         counts["lines"] += n
         p["files"] += 1
@@ -458,6 +461,7 @@ def profile(root, cfg, exclude=None, *, compact=False):
                     break
     for key in ("plugins", "tests"):
         p[key] = sorted(p[key])
+    p["outline"] = outline(shapes)
     return safe_data(p), source
 
 
@@ -487,9 +491,24 @@ def _spread(paths, limit):
     return [paths[i * (len(paths) - 1) // (limit - 1)] for i in range(limit)]
 
 
+def _line_shape(row):
+    """一行代码的缩进和长度，压成 0 到 89 的一个数。空行是 0。"""
+    row = row.rstrip().expandtabs(4)
+    body = row.lstrip()
+    return max(1, min(14, -(-len(body) // 6))) * 6 + min(5, (len(row) - len(body)) // 4) if body else 0
+
+
+def outline(shapes, limit=24000):
+    """面板热场用的行轮廓，只有缩进和长度，不含代码内容。大项目按固定步长合并相邻行。"""
+    step = max(1, -(-sum(len(rows) for _, rows in shapes) // limit))
+    return {"step": step, "files": [
+        [rel, len(rows), "".join(chr(35 + max(rows[i:i + step])) for i in range(0, len(rows), step))]
+        for rel, rows in shapes]}
+
+
 def analyst_profile(data):
     """完整依赖和锁定版本留在本地，限制单份画像占用的模型输入。"""
-    local = {"file_hashes", "project_key", "locked_dependencies", "unparsed_manifests"}
+    local = {"file_hashes", "outline", "project_key", "locked_dependencies", "unparsed_manifests"}
     context = {k: v for k, v in data.items() if k not in local}
     deps = data["dependencies"]
     sample = limited_rows(_spread(deps, 120), 120, 12000)

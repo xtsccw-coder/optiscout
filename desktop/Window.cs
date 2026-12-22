@@ -21,7 +21,7 @@ internal sealed partial class Window : Form
     readonly DateTime deadline = DateTime.UtcNow.AddSeconds(50);
     readonly string data, dropped;
     readonly bool test;
-    bool ready, closing, busy, picking;
+    bool ready, closing, busy, picking, working;
     Uri origin;
     internal int Result = 1;
 
@@ -39,7 +39,7 @@ internal sealed partial class Window : Form
         MinimumSize = new Size(500, 420);
         var area = Screen.PrimaryScreen.WorkingArea;
         Size = new Size(Math.Min(1340, area.Width - 40), Math.Min(880, area.Height - 40));
-        BackColor = Color.FromArgb(17, 18, 20);
+        BackColor = Color.FromArgb(11, 10, 19);
         Controls.Add(new Label { Text = "正在打开 Optiscout…", Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.Gainsboro });
         view.Dock = DockStyle.Fill;
@@ -57,8 +57,8 @@ internal sealed partial class Window : Form
         };
         Shown += Start;
         FormClosing += (s, e) => {
-            if (!closing && busy && !test && e.CloseReason == CloseReason.UserClosing &&
-                MessageBox.Show(this, "检查还在进行。关闭窗口后，本次检查会在后台继续。仍要关闭吗？",
+            if (!closing && working && !test && e.CloseReason == CloseReason.UserClosing &&
+                MessageBox.Show(this, "还有检查或试改在进行。现在关闭会停下来，已经写入项目的改动不受影响。仍要关闭吗？",
                     Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             { e.Cancel = true; return; }
             if (!closing && !test) Result = 0;
@@ -109,6 +109,8 @@ internal sealed partial class Window : Form
             if (first == null) { Fail("本地服务没有启动。请完整解压或重新安装 Optiscout。"); return; }
             var info = json.Deserialize<Dictionary<string, object>>(first);
             if (!info.ContainsKey("port")) { Fail("请检查用户目录下的 .optiscout\\config.local.json。\n" + info["message"]); return; }
+            string token = info.ContainsKey("session_token") ? info["session_token"] as string : null;
+            if (token == null || !Regex.IsMatch(token, @"\A[A-Za-z0-9_-]{32,128}\z")) { Fail("本地服务版本不一致，请重新安装 Optiscout。"); return; }
             origin = new Uri("http://127.0.0.1:" + (int)info["port"] + "/");
             CoreWebView2Environment.SetLoaderDllFolderPath(Launcher.Lib);
             var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(data, "WebView2"));
@@ -145,7 +147,8 @@ internal sealed partial class Window : Form
                     e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
                     BeginInvoke(new Action(() => Fail("窗口进程意外结束，请重新打开 Optiscout。")));
             };
-            var init = "window.optiscoutDesktop=true;";
+            // 令牌只交给本机面板页。页面读取后会立即从 window 上删掉。
+            var init = "if(location.origin==='" + origin.GetLeftPart(UriPartial.Authority) + "'&&window.top===window){window.optiscoutDesktop=true;window.optiscoutSession='" + token + "';}";
             string prefs = Path.Combine(data, "appearance.txt");
             if (File.Exists(prefs))
             {
@@ -208,12 +211,32 @@ internal sealed partial class Window : Form
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-        else if (ready && !busy && !picking && (action == "sample" || action == "preview" || action == "analyze"))
+        else if (action == "working" || action == "idle") working = action == "working";
+        else if (ready && !picking && action == "pick")
         {
-            // Run modal UI outside WebView2 callbacks. Never take paths or commands from page content.
+            // Run modal UI outside WebView2 callbacks.
+            picking = true;
+            BeginInvoke(new Action(PickFolder));
+        }
+        else if (ready && !busy && !picking && (action == "sample" || action == "preview"))
+        {
+            // Never take paths or commands from page content.
             picking = true;
             BeginInvoke(new Action(() => Run(action, null)));
         }
+    }
+
+    // 只把用户在系统对话框里选中的文件夹交给页面。
+    void PickFolder()
+    {
+        try
+        {
+            if (closing) return;
+            string path = test ? Path.Combine(Launcher.App, @"tests\fixtures\sample_project") : FolderPicker.Pick(Handle, false);
+            view.CoreWebView2.PostWebMessageAsJson(json.Serialize(new Dictionary<string, object> { { "event", "picked" }, { "path", path } }));
+        }
+        catch (Exception e) { if (test) Fail(e.Message); else MessageBox.Show(this, e.Message, "无法选择文件夹", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        finally { picking = false; view.Focus(); }
     }
 
     void Run(string action, string path)
@@ -223,15 +246,9 @@ internal sealed partial class Window : Form
             if (closing || busy) return;
             if (action != "sample")
             {
-                if (test && action == "analyze") { Fail("Unexpected online action"); return; }
                 if (test) path = Path.Combine(Launcher.App, @"tests\fixtures\sample_project");
-                if (path == null) path = FolderPicker.Pick(Handle, action == "analyze");
+                if (path == null) path = FolderPicker.Pick(Handle, true);
                 if (path == null) return;
-                if (action == "analyze" && MessageBox.Show(this,
-                    "要联网分析这个项目吗？\n\n" + path +
-                    "\n\n将向所配置的模型发送源码片段，并使用公开检索服务，可能消耗额度。默认模型工具可获得完全权限，程序只能在事后检测改动。请只选择可信项目。",
-                    "确认联网分析", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 action += "\t" + path;
             }
             busy = true;

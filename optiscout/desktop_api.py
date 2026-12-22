@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+from urllib.parse import unquote
 
 from . import folder_fix
 from .autoconfig import build_local_config, detect_environment
@@ -281,8 +282,12 @@ class DesktopApi:
     def result(self, run_id, pid):
         fix = self.fix(run_id, pid)
         job, folder, doc = fix["job"], fix["folder"], fix["doc"]
-        if fix["status"] == "prepared" or (job.status != "done" and fix["status"] != "discarded"):
-            return dict(job.view(), status="prepared" if fix["status"] == "prepared" else job.status)
+        if fix["status"] == "prepared":
+            # 看方案可能超过五分钟。重新签发确认令牌，仍绑定同一份方案，不必花额度重写。
+            return dict(job.view(), status="prepared",
+                        confirm_token=self.ticket("fix", digest([str(folder), pid, doc["content_digest"]])))
+        if job.status != "done" and fix["status"] != "discarded":
+            return dict(job.view(), status=job.status)
         if fix["status"] in ("discarded", "rolled_back", "applied"):
             if fix["status"] == "applied" and fix["mode"] == "local_backup_copy":
                 fix["delivery"]["rollback_token"] = self.ticket("rollback", fix["binding"])
@@ -374,7 +379,7 @@ class DesktopApi:
                 if path == "/api/v2/providers":
                     return provider_view(self.cfg)
                 if found := re.fullmatch(r"/api/v2/fixes/([^/]+)/([^/]+)/result", path):
-                    return self.result(*found.groups())
+                    return self.result(*map(unquote, found.groups()))
                 if found := re.fullmatch(r"/api/v2/jobs/([a-f0-9]{32})", path):
                     return self.jobs[found[1]].view()
             if method == "POST":

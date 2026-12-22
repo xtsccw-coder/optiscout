@@ -28,9 +28,13 @@ internal sealed partial class Window
         {
             var core = view.CoreWebView2;
             await WaitFor("document.querySelector('[data-mode=sample]')");
+            // 令牌必须已从页面上清除，操作界面必须已启用，选文件夹要能收到结果。
+            await WaitFor("!window.optiscoutSession && document.documentElement.classList.contains('desktop')");
+            await core.ExecuteScriptAsync("document.querySelector('[data-act=d-pick]').click()");
+            await WaitFor("document.querySelector('.nc-target')?.textContent==='sample_project'");
             await CaptureView("start");
             await core.ExecuteScriptAsync("document.querySelector('[data-mode=sample]').click()");
-            await WaitFor("document.querySelector('#view')?.textContent.includes('保序去重')");
+            await WaitFor("document.querySelector('#view')?.textContent.includes('保序去重') && document.querySelectorAll('.mark').length===3");
             await CaptureView("sample");
             await core.ExecuteScriptAsync("document.querySelector('#desktopNew').click();document.querySelector('dialog [data-mode=preview]').click()");
             await WaitFor("document.querySelector('.tab.on')?.dataset.tab==='overview' && document.querySelector('#view')?.textContent.includes('sample_project')");

@@ -153,9 +153,12 @@ def find_codex():
     candidates = list(base.glob("OpenAI.Codex_*/app/resources/codex.exe"))
     if not candidates:
         # 商店目录可能禁止枚举，从本机应用登记信息定位当前安装位置。
-        result = run_process(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                              "Get-AppxPackage -Name OpenAI.Codex | Select-Object -ExpandProperty InstallLocation"],
-                             timeout=10)
+        try:
+            result = run_process(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                  "Get-AppxPackage -Name OpenAI.Codex | Select-Object -ExpandProperty InstallLocation"],
+                                 timeout=10)
+        except OSError:
+            return ""  # 没有 PowerShell 就当作没找到，不影响查看其他模型
         candidates = [Path(line.strip()) / "app/resources/codex.exe"
                       for line in result.stdout.splitlines() if line.strip()]
 
@@ -174,7 +177,10 @@ def listening(host, port):
     if ":" not in host:
         addresses.add("0.0.0.0")
     if os.name == "nt":
-        output = run_process(["netstat", "-an"], timeout=5).stdout
+        try:
+            output = run_process(["netstat", "-an"], timeout=5).stdout
+        except OSError:
+            return False
         for line in output.splitlines():
             fields = line.split()
             if len(fields) >= 4 and fields[0] == "TCP" and fields[3] == "LISTENING" and fields[1] in {

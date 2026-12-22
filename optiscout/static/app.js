@@ -1,5 +1,6 @@
 "use strict";
-/* optiscout 面板：纯本地只读前端。外部文本一律先转义再渲染，外链只放行已核实白名单。 */
+/* optiscout 面板：本地只读前端。外部文本一律先转义再渲染，外链只放行已核实白名单。
+   桌面窗口里的操作在 desktop.js，只有拿到会话令牌时才启用。 */
 (() => {
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -11,21 +12,17 @@
 
   const I18N = {
     zh: {
+      runs_short: "记录", field_label: "代码热场", prev_item: "上一条", next_item: "下一条",
       app_name: "optiscout", search: "搜索项目或记录", all_projects: "全部项目", runs_label: "运行记录",
-      desk_new: "＋  新建检查", desk_title: "从哪里开始？", desk_busy: "正在检查…",
-      desk_intro: "先看看自己的项目，或用内置示例了解一份报告。",
-      desk_preview: "选择项目文件夹", desk_preview_tip: "在本机统计文件、语言和代码行数，不调用模型。",
-      desk_sample: "查看示例报告", desk_sample_tip: "用一个小项目演示如何读建议、查依据。全程离线。",
-      desk_analyze: "用模型分析项目", desk_analyze_tip: "选好文件夹、确认后再联网。需要可用的模型账号。",
       no_runs: "还没有运行记录", no_runs_tip: "把项目文件夹拖到 optiscout-drop.cmd 上，或在终端运行：", no_runs_cmd: 'optiscout "项目目录"',
       no_match: "没有匹配的记录",
       run_not_found: "找不到这条运行记录",
-      run_not_found_tip: (id) => `记录目录里没有 ${id}。请确认面板启动时指定的目录，或从左侧选择其他记录。`,
+      run_not_found_tip: (id) => `记录目录里没有 ${id}。请确认面板启动时指定的目录，或点左上角「记录」选择其他记录。`,
       load_fail_title: "无法加载这条记录", load_fail: "加载失败",
       pick_run: "选择运行记录", conn_ok: "已连接", conn_lost: "连接中断，正在重试", server_gone: "面板服务已停止，请重新打开",
       tab_actions: "建议", tab_plans: "方案", tab_patrol: "巡逻", tab_competitors: "同类项目", tab_progress: "运行日志", tab_report: "完整报告", tab_overview: "概况",
       tab_pending: (n) => `${n} 份待处理`,
-      st_running: "运行中", st_done: "已完成", st_partial: "未完成", st_failed: "失败", st_idle: "未开始",
+      st_running: "运行中", st_done: "已完成", st_partial: "未完成", st_failed: "失败", st_cancelled: "已停止", st_idle: "未开始",
       step_scan: "扫描项目", step_scout: "检索参考", step_report: "生成报告", step_patrol: "巡逻比对",
       kind_run: "检查", kind_patrol: "巡逻",
       flag_sim: "演示数据", flag_dry: "预演", flag_tamper: "目标目录被改动",
@@ -34,6 +31,7 @@
       tamper_files: (f) => `涉及文件：${f}`,
       partial_title: "运行未完成", partial_tip: "达到预算上限或被中断，部分检查还没有做，结果待核实。可以从断点继续：",
       failed_title: "运行失败", failed_tip: "已完成阶段的记录都已保留，可以从断点继续：",
+      cancelled_title: "检查已停止", cancelled_tip: "这次检查没有做完，不能当作最终结果。",
       pending_plans: (n) => `${n} 份方案待审批`, pending_plans_tip: "在终端执行批准命令后，方案才会获批。",
       broken_plans: (n) => `${n} 份方案已失效`, broken_plans_tip: "这些方案目前不能批准，原因写在各自的方案里。代码有变化时需要重新定方案。",
       accept_count: (n) => `${n} 份改进待验收`, go_accept: "去验收", view_plans: "查看方案",
@@ -162,12 +160,8 @@
       secret_masked: (t) => `疑似密钥（${t}），只保留位置，不显示原文。`,
     },
     en: {
+      runs_short: "Runs", field_label: "Code heat field", prev_item: "Previous", next_item: "Next",
       app_name: "optiscout", search: "Search projects or runs", all_projects: "All projects", runs_label: "Runs",
-      desk_new: "＋  New check", desk_title: "Where would you like to start?", desk_busy: "Checking…",
-      desk_intro: "Explore your project or see what a report looks like.",
-      desk_preview: "Choose a project folder", desk_preview_tip: "Count files, languages and lines locally. No model calls.",
-      desk_sample: "View a sample report", desk_sample_tip: "Explore suggestions and evidence with a built-in offline example.",
-      desk_analyze: "Analyze with a model", desk_analyze_tip: "Choose a folder and confirm before going online. Requires model access.",
       no_runs: "No runs yet", no_runs_tip: "Drop a project folder onto optiscout-drop.cmd, or run this in a terminal:", no_runs_cmd: 'optiscout "path/to/project"',
       no_match: "No matching runs",
       run_not_found: "Run not found",
@@ -176,7 +170,7 @@
       pick_run: "Select a run", conn_ok: "Connected", conn_lost: "Connection lost, retrying", server_gone: "Panel server stopped. Reopen the panel.",
       tab_actions: "Suggestions", tab_plans: "Plans", tab_patrol: "Patrol", tab_competitors: "Similar projects", tab_progress: "Log", tab_report: "Full report", tab_overview: "Overview",
       tab_pending: (n) => `${n} need attention`,
-      st_running: "Running", st_done: "Completed", st_partial: "Incomplete", st_failed: "Failed", st_idle: "Not started",
+      st_running: "Running", st_done: "Completed", st_partial: "Incomplete", st_failed: "Failed", st_cancelled: "Stopped", st_idle: "Not started",
       step_scan: "Scan", step_scout: "Research", step_report: "Report", step_patrol: "Compare",
       kind_run: "Review", kind_patrol: "Patrol",
       flag_sim: "Demo data", flag_dry: "Dry run", flag_tamper: "Target changed",
@@ -185,6 +179,7 @@
       tamper_files: (f) => `Files: ${f}`,
       partial_title: "Run incomplete", partial_tip: "The run hit its budget or was interrupted. Some checks didn't run, so results are unconfirmed. Resume from the checkpoint:",
       failed_title: "Run failed", failed_tip: "Completed stages are kept. Resume from the checkpoint:",
+      cancelled_title: "Check stopped", cancelled_tip: "This check didn't finish, so don't treat it as a final result.",
       pending_plans: (n) => `${n} plan${n > 1 ? "s" : ""} awaiting approval`, pending_plans_tip: "A plan is approved only after you run the approve command in a terminal.",
       broken_plans: (n) => `${n} plan${n > 1 ? "s" : ""} no longer valid`, broken_plans_tip: "These plans can't be approved. Each plan explains why. If the code changed, create a new plan.",
       accept_count: (n) => `${n} improvement${n > 1 ? "s" : ""} ready for review`, go_accept: "Review", view_plans: "View plans",
@@ -342,8 +337,17 @@
     sun: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
     moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    left: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   };
+  // 会话令牌只留在这个闭包里。没有令牌就是只读面板。
+  const session = window.optiscoutDesktop && window.chrome?.webview && typeof window.optiscoutSession === "string" ? window.optiscoutSession : "";
+  delete window.optiscoutSession;
+  let desk = null, pendingRun = null;
+  const reduced = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const heat = window.optiscoutHeat ? window.optiscoutHeat($("#field"), { reduced }) : null;
+
   const LANG_VARS = ["--lang-1", "--lang-2", "--lang-3", "--lang-4", "--lang-5", "--lang-6"];
 
   // 统一严格三条件外链校验：status === "verified" && link_safe === true && 合法 http(s):// URL
@@ -558,21 +562,23 @@
     const byPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
     return (v.plans || []).map((p) => {
       const imp = byPlan.get(p.id);
+      const fix = desk?.fix(v.id, p.id);
       let rank = 3;
-      if (canRunActions(v) && !imp?.tamper_warning && !imp?.action_blocked) {
+      if (fix) rank = { ready: 0, prepared: 2, failed: 2, cancelled: 2 }[fix.status] ?? 3;
+      else if (canRunActions(v) && !imp?.tamper_warning && !imp?.action_blocked) {
         if (imp?.status === "done" && imp.adopt_cmd) rank = 0;
         else if (imp?.status === "partial" && imp.resume_cmd) rank = 1;
         else if (!imp && ((p.status === "approved" && p.improve_cmd) ||
           (["pending", "draft", "stale"].includes(p.status) && p.approve_cmd))) rank = 2;
       }
-      return { p, imp, rank };
+      return { p, imp, fix, rank };
     });
   }
 
   // ---------- 侧栏 ----------
   function runMeta(r) {
     const parts = [mdhm(r.created), T(`st_${r.status}`)];
-    if (desktop && (r.simulated || r.dry)) parts.push(T(r.simulated ? "flag_sim" : "flag_dry"));
+    if (desk && (r.simulated || r.dry)) parts.push(T(r.simulated ? "flag_sim" : "flag_dry"));
     else if (r.plans_count) parts.push(lang === "en" ? `${r.plans_count} plan${r.plans_count > 1 ? "s" : ""}` : `${r.plans_count} 方案`);
     else if (r.has_report && r.total_count) parts.push(lang === "en" ? `${r.verified_count}/${r.total_count}` : `${r.verified_count}/${r.total_count} 核实`);
     return parts.filter(Boolean).join(" · ");
@@ -612,8 +618,6 @@
       </button>`;
     }).join("") : `<p class="run-empty">${esc(q ? T("no_match") : T("no_runs"))}</p>`);
 
-    setHTML("#runSel", (S.current ? "" : `<option value="">${esc(T("pick_run"))}</option>`) +
-      S.runs.map((r) => `<option value="${esc(r.id)}" ${r.id === S.current ? "selected" : ""}>${esc(r.project_name)} · ${esc(mdhm(r.created))} · ${esc(T(`st_${r.status}`))}</option>`).join(""));
     if (selected) findByKey(selected, $("#runs"))?.focus?.({ preventScroll: true });
     if (focus?.id === "projSel") $("#projSel")?.focus?.({ preventScroll: true });
   }
@@ -649,7 +653,7 @@
       // 缺失阶段严格按 todo 显示，绝不误标为 done
       const st = (stages[k] && stages[k].status) || "todo";
       if (st === "done") doneCount++;
-      const cls = st === "done" ? "done" : st === "running" ? "active" : st === "partial" ? "partial" : st === "failed" ? "failed" : "todo";
+      const cls = st === "done" ? "done" : st === "running" ? "active" : st === "partial" || st === "cancelled" ? "partial" : st === "failed" ? "failed" : "todo";
       const mark = cls === "done" ? ICON.check : cls === "failed" ? "✕" : cls === "partial" ? "!" : String(idx + 1);
       return `<li class="step ${cls}"${cls === "active" ? ' aria-current="step"' : ""}><span class="step-mark" aria-hidden="true">${mark}</span><span>${esc(T(`step_${k}`))}</span></li>`;
     }).join("");
@@ -660,29 +664,33 @@
       const stot = Math.max(1, Number(prog.stage_total || seq.length));
       const sub = prog.total > 0 ? Math.min(1, Number(prog.current || 0) / Number(prog.total)) : 0;
       pct = Math.max(pct, Math.min(98, Math.round(((si + sub) / stot) * 100)));
-      bar = `<div class="prog-line"><div class="prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="prog-fill" style="width:${pct}%"></div></div><span class="prog-pct">${pct}%</span><span>${esc(prog.label || T("st_running"))}</span></div>`;
+      S.pct = pct;
+      bar = `<div class="prog-line"><div class="prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="prog-fill" style="width:${pct}%"></div></div><span class="prog-pct">${pct}<small>%</small></span><span>${esc(prog.label || T("st_running"))}</span>${desk?.stopRun(v) || ""}</div>`;
     }
     setHTML("#stepper", `<div class="progress"><ol class="steps">${items}</ol>${bar}</div>`);
   }
 
   function renderBanner(v) {
-    const out = [];
+    const out = desk ? desk.notices(v, notice) : [];
+    const resume = desk ? desk.recheck(v) : renderResumeControl(v);
     if (v.tamper_warning) {
       const files = ((v.tamper_detail || {}).changed || []).slice(0, 6).join(lang === "en" ? ", " : "、");
       out.push(notice("bad", "!", T("tamper_title"), T("tamper_body") + (files ? " " + T("tamper_files", files) : "")));
     }
     if (v.status === "partial") {
       const partMsg = scrubIncomplete((v.error && v.error.message) || T("partial_tip"));
-      out.push(notice("warn", "!", T("partial_title"), partMsg, renderResumeControl(v)));
+      out.push(notice("warn", "!", T("partial_title"), partMsg, resume));
     } else if (v.status === "failed") {
-      out.push(notice("bad", "✕", T("failed_title"), (v.error && v.error.message) || T("failed_tip"), renderResumeControl(v)));
+      out.push(notice("bad", "✕", T("failed_title"), (v.error && v.error.message) || T("failed_tip"), resume));
+    } else if (v.status === "cancelled") {
+      out.push(notice("warn", "!", T("cancelled_title"), T("cancelled_tip"), resume));
     }
     // 严格区分“可审批方案”与“已失效需修复（不可直接批准）方案”，已有改进记录的方案不重复提醒审批
     const impByPlan = new Map((v.improvements || []).map((row) => [row.plan_id, row]));
-    const approvablePlans = (v.plans || []).filter((p) => canRunActions(v) && !impByPlan.has(p.id) && (p.status === "pending" || p.status === "draft" || p.status === "stale") && !!p.approve_cmd);
-    const brokenPlans = (v.plans || []).filter((p) => impByPlan.get(p.id)?.action_blocked ||
-      (!impByPlan.has(p.id) && p.status === "stale" && !p.approve_cmd));
-    const ready = planQueue(v).filter(({ rank }) => rank === 0).length;
+    const approvablePlans = (v.plans || []).filter((p) => canRunActions(v) && !impByPlan.has(p.id) && !desk?.fix(v.id, p.id) && (p.status === "pending" || p.status === "draft" || p.status === "stale") && !!p.approve_cmd);
+    const brokenPlans = (v.plans || []).filter((p) => !desk?.fix(v.id, p.id) && (impByPlan.get(p.id)?.action_blocked ||
+      (!impByPlan.has(p.id) && p.status === "stale" && !p.approve_cmd)));
+    const ready = planQueue(v).filter(({ rank, fix }) => rank === 0 && !fix).length;
     const onPlans = S.tab === "plans";
     if (ready) {
       out.push(notice("ok", "✓", T("accept_count", ready), "", "", { compact: true, action: `<button type="button" class="btn btn-xs" data-act="tab" data-tab="plans" data-review="1">${esc(T("go_accept"))}</button>` }));
@@ -755,8 +763,8 @@
     return `<span>${shown}${list.length > 2 ? ` <span class="muted">${esc(T("more_locs", list.length - 2))}</span>` : ""}</span>`;
   }
 
-  function qaHtml(x, fallback) {
-    const rows = [["q_prob", x.problem], ["q_gain", x.expected_gain], ["q_cost", x.cost]];
+  function qaHtml(x, fallback, only) {
+    const rows = [["q_prob", x.problem], ["q_gain", x.expected_gain], ["q_cost", x.cost]].filter(([k]) => !only || only.includes(k));
     if (!rows.some(([, val]) => val) && fallback === null) return "";
     return `<dl class="qa">${rows.map(([k, val]) => `<dt>${esc(T(k))}</dt><dd>${val ? esc(val) : `<span class="placeholder">${esc(fallback ?? T("tbd"))}</span>`}</dd>`).join("")}</dl>`;
   }
@@ -768,44 +776,68 @@
     return out.join("");
   }
 
-  function renderActionCard(item, v) {
+  // 能处理的建议按优先级排成一队，一次只看一条。
+  function queueItems(v) {
+    const r = v.report || {};
+    const top = r.top3 || [];
+    const ids = new Set(top.map((x) => x.id));
+    return [...top, ...(r.items || []).filter((x) => x.status === "verified" && x.verdict !== "no_action" && !ids.has(x.id))];
+  }
+  function currentItem(v) {
+    const list = queueItems(v);
+    return list.find((x) => x.id === S.item) || list[0] || null;
+  }
+
+  function levelHtml(k, level) {
+    const n = { low: 1, med: 2, high: 3 }[level] || 0;
+    return `<span class="lv lv-${n}"><span>${esc(T(k))}</span><i aria-hidden="true"></i><b>${esc(levelText(level))}</b></span>`;
+  }
+
+  // 桌面试改就在这条建议里往下走：方案、进度、改动都出现在同一个位置。
+  function renderWork(fix, v) {
+    const plan = (v.plans || []).find((p) => p.id === fix.pid);
+    const doc = plan ? `${renderPlanScope(plan)}${renderPlanChecks(plan)}${renderPlanContext(plan, fix.status === "prepared")}` : "";
+    const key = `work-${fix.pid}`;
+    return `<section class="fr-work">${desk.bodyHtml(fix)}${desk.resultHtml(fix, plan?.manual_acceptance || [])}${
+      !doc ? "" : fix.status === "prepared" ? `<div class="fr-plan"><h3>${esc(plan.title)}</h3>${doc}</div>`
+        : `<details class="more" data-key="${esc(key)}"${S.open[key] ? " open" : ""}><summary>${esc(T("plan_more_details"))}</summary><div class="more-body">${doc}</div></details>`}</section>`;
+  }
+
+  function renderActionCard(item, v, on) {
     const lib = libRef(item);
     const verdictTxt = TM("verdict", item.verdict) || item.verdict_label || "";
     const category = categoryName(item);
-    const where = [locHtml(item.locations), category ? `<span>${esc(category)}</span>` : "",
-      `<span class="sg-meta">${esc(T("impact"))} <b>${esc(levelText((item.impact || {}).level))}</b> ${esc(T("effort"))} <b>${esc(levelText(item.effort))}</b> ${esc(T("risk"))} <b>${esc(levelText(item.risk))}</b></span>`].filter(Boolean).join("");
     const libHtml = lib ? `<p class="sg-lib">${esc(T("q_alt"))}：<b>${refLinkHtml(lib)}</b>${lib.why_relevant ? ` — ${esc(lib.why_relevant)}` : ""}</p>` : "";
     const otherRefs = (item.refs || []).filter((r) => r && r !== lib);
     const refs = otherRefs.length ? `<div class="refs">${otherRefs.map(refLine).join("")}</div>` : "";
-    const detailBtn = `<button type="button" class="btn" data-origin="detail" data-act="item" data-id="${esc(item.id)}">${esc(T("detail"))}</button>`;
-    const cmd = canPlanItem(v, item) && !(desktop && v.simulated)
-      ? cmdRow(item.next_cmd, T("copy_plan"), { extra: detailBtn }) : detailBtn;
-    return `<article class="sg" data-key="sg-${esc(item.id)}">
-      <div class="sg-head">
-        <span class="sg-id mono">${esc(item.id)}</span>
-        <h3 class="sg-title"><button type="button" data-act="item" data-id="${esc(item.id)}">${esc(item.title)}</button></h3>
-        <span class="sg-verdict ${item.verdict === "replace_with_library" ? "lib" : ""}">${esc(verdictTxt)}</span>
+    const detailBtn = `<button type="button" class="link-btn" data-origin="detail" data-act="item" data-id="${esc(item.id)}">${esc(T("detail"))}</button>`;
+    const evidence = item.evidence_redacted_type ? `<p class="masked">${esc(T("secret_masked", item.evidence_redacted_type))}</p>`
+      : typeof item.evidence === "string" && item.evidence ? `<pre class="fr-code" tabindex="0"><code>${esc(item.evidence)}</code></pre>` : "";
+    const fix = desk?.fixOf(v.id, item.id);
+    return `<article class="sg frame${fix ? " working" : ""}" data-key="sg-${esc(item.id)}"${on ? "" : " hidden"}>
+      <div class="fr-main">
+        <p class="sg-where"><span class="sg-id mono">${esc(item.id)}</span>${category ? `<span>${esc(category)}</span>` : ""}<span class="sg-verdict ${item.verdict === "replace_with_library" ? "lib" : ""}">${esc(verdictTxt)}</span></p>
+        <h2 class="sg-title">${esc(item.title)}</h2>
+        ${item.problem ? `<p class="fr-problem">${esc(item.problem)}</p>` : ""}
+        ${qaHtml({ expected_gain: item.expected_gain, cost: item.cost }, undefined, ["q_gain", "q_cost"])}
+        <div class="fr-levels">${levelHtml("impact", (item.impact || {}).level)}${levelHtml("effort", item.effort)}${levelHtml("risk", item.risk)}</div>
+        ${libHtml}${warnLines(item)}
       </div>
-      ${where ? `<div class="sg-where">${where}</div>` : ""}
-      ${qaHtml(item)}
-      ${libHtml}
-      ${warnLines(item)}
-      ${refs}
-      <div class="sg-foot">${cmd}</div>
+      ${fix ? renderWork(fix, v) : `<div class="fr-side"><p class="fr-loc">${locHtml(item.locations)}${detailBtn}</p>${evidence}${item.reason ? `<p class="fr-why">${esc(item.reason)}</p>` : ""}${refs}${!desk && canPlanItem(v, item) ? cmdRow(item.next_cmd, T("copy_plan"), { wrap: true }) : ""}</div>`}
     </article>`;
+  }
+
+  // 紧凑的一行，点开看详情。
+  function rowHtml(x, note) {
+    const cid = x.id || "";
+    const inner = `<span class="row-id mono">${esc(cid || "·")}</span><span class="row-title">${esc(x.title || x.name || "")}</span><span class="row-side">${esc(TM("verdict", x.verdict) || x.verdict_label || "")}</span>${note ? `<span class="row-sub">${esc(note)}</span>` : ""}`;
+    return cid ? `<button type="button" class="row" data-act="item" data-id="${esc(cid)}">${inner}</button>` : `<div class="row">${inner}</div>`;
   }
 
   function foldBlock(key, title, sub, rows) {
     if (!rows.length) return "";
     const open = S.open[key] ? " open" : "";
-    return `<details class="fold" data-key="${esc(key)}"${open}><summary>${esc(title)}<span class="n">${rows.length}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</summary><div class="fold-body list">${rows.map((x) => {
-      const cid = x.id || "";
-      const ttl = x.title || x.name || "";
-      const side = TM("verdict", x.verdict) || x.verdict_label || "";
-      const note = (x.issues && x.issues.length ? x.issues.join(lang === "en" ? "; " : "；") : x.reason) || "";
-      const inner = `<span class="row-id mono">${esc(cid || "·")}</span><span class="row-title">${esc(ttl)}</span><span class="row-side">${esc(side)}</span>${note ? `<span class="row-sub">${esc(note)}</span>` : ""}`;
-      return cid ? `<button type="button" class="row" data-act="item" data-id="${esc(cid)}">${inner}</button>` : `<div class="row">${inner}</div>`;
-    }).join("")}</div></details>`;
+    return `<details class="fold" data-key="${esc(key)}"${open}><summary>${esc(title)}<span class="n">${rows.length}</span>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</summary><div class="fold-body list">${rows.map((x) => rowHtml(x, (x.issues || []).join(lang === "en" ? "; " : "；") || x.reason)).join("")}</div></details>`;
   }
 
   function renderActionsTab(v) {
@@ -814,27 +846,21 @@
       if (v.kind === "patrol") {
         return `<div class="empty-state"><h3>${esc(T("kind_patrol"))} · ${esc(T(`st_${v.status}`))}</h3><p>${esc(T("patrol_actions_note"))}</p><button type="button" class="btn" data-act="tab" data-tab="patrol">${esc(T("patrol_go_tab"))}</button></div>`;
       }
-      const resume = v.status === "done" ? renderResumeControl(v) : "";
+      const resume = v.status !== "done" || v.dry && desk ? "" : desk ? desk.recheck(v) : renderResumeControl(v);
       const hint = v.status === "running" ? T("running_actions") : resume ? T("no_report") : T("report_empty");
       return `<div class="empty-state"><h3>${esc(T(`st_${v.status}`))}</h3><p>${esc(hint)}</p>${resume}</div>`;
     }
     const c = r.counts || {};
-    const top3 = r.top3 || [];
-    const topIds = new Set(top3.map((x) => x.id));
-    const rest = (r.items || []).filter((x) => x.status === "verified" && x.verdict !== "no_action" && !topIds.has(x.id));
-    const unverified = r.unverified || [];
-    const rejected = r.rejected || [];
+    const list = queueItems(v);
+    const cur = currentItem(v);
     const stat = (n, k, show = true) => (show ? `<span><b>${esc(n)}</b>${esc(T(k))}</span>` : "");
-    const head = `<div class="overview-head">
+    const tally = `<section class="tally">
       ${r.summary ? `<p class="lead">${esc(r.summary)}</p>` : ""}
       <div class="stats">${stat(c.total ?? (r.items || []).length, "stat_total")}${stat(c.replace_with_library ?? 0, "stat_replace")}${stat(c.adapt_implementation ?? 0, "stat_adapt")}${stat(c.unverified ?? 0, "stat_unverified", (c.unverified ?? 0) > 0)}</div>
-    </div>`;
-    const topHtml = `<section class="section"><div class="sec-head"><h2>${esc(T("top_title"))}</h2>${top3.length ? `<span class="n">${top3.length}</span>` : ""}</div>` +
-      (top3.length ? `<div class="list">${top3.map((x) => renderActionCard(x, v)).join("")}</div>` : `<p class="note">${esc(T("no_top"))}</p>`) + "</section>";
-    return head + topHtml +
-      foldBlock("rest", T("rest_title"), "", rest) +
-      foldBlock("unverified", T("unverified_title"), T("unverified_sub"), unverified) +
-      foldBlock("rejected", T("rejected_title"), T("rejected_sub"), rejected);
+      ${foldBlock("unverified", T("unverified_title"), T("unverified_sub"), r.unverified || [])}
+      ${foldBlock("rejected", T("rejected_title"), T("rejected_sub"), r.rejected || [])}
+    </section>`;
+    return (list.length ? list.map((x) => renderActionCard(x, v, x === cur)).join("") : `<p class="fr-none">${esc(T("no_top"))}</p>`) + tally;
   }
 
   // ---------- 运行日志 ----------
@@ -866,7 +892,7 @@
         <p>${esc(c.description || T("no_desc"))}</p>
         <p class="diff"><b>${esc(T("comp_diff"))}</b>${esc(c.difference || T("tbd"))}</p></article>`;
     }).join("")}</div>` : `<div class="empty-state"><p>${esc(T("comp_empty"))}</p></div>`;
-    const gapHtml = gaps.length ? `<section class="section"><div class="sec-head"><h2>${esc(T("gap_title"))}</h2><span class="n">${gaps.length}</span></div><div class="list">${gaps.map((g) => renderActionCard(g, v)).join("")}</div></section>` : "";
+    const gapHtml = gaps.length ? `<section class="section"><div class="sec-head"><h2>${esc(T("gap_title"))}</h2><span class="n">${gaps.length}</span></div><div class="list">${gaps.map((g) => rowHtml(g, g.expected_gain || g.problem)).join("")}</div></section>` : "";
     return `<section class="section"><div class="sec-head"><h2>${esc(T("comp_title"))}</h2>${comps.length ? `<span class="n">${comps.length}</span>` : ""}</div>${compHtml}</section>` + gapHtml;
   }
 
@@ -1440,13 +1466,21 @@
     </section>`;
   }
 
+  // 桌面试改的状态换成流程条能识别的改进状态。
+  function fixAsImprovement(fix) {
+    const status = { running: "running", cancelling: "running", ready: "done", applied: "adopted", rolled_back: "discarded", discarded: "discarded", failed: "failed", cancelled: "discarded" }[fix.status];
+    return status ? { status, worktree_cleaned: true } : null;
+  }
+
   function renderPlansTab(v) {
     const plans = planQueue(v).sort((a, b) => a.rank - b.rank);
     if (!plans.length) {
       return `<div class="empty-state"><h3>${esc(T("plan_empty_title"))}</h3><p>${esc(T("plan_empty_body"))}</p></div>`;
     }
-    return `<div class="list">${plans.map(({ p, imp }) => {
-      const stageInfo = planStageInfo(p, imp);
+    return `<div class="list">${plans.map(({ p, imp, fix }) => {
+      const stageInfo = planStageInfo(p, fix ? fixAsImprovement(fix) : imp);
+      if (fix) stageInfo.chipLabel = desk.stageLabel(fix);
+      if (fix && stageInfo.terminal) stageInfo.terminal.label = stageInfo.chipLabel;
       const meta = [];
       if (p.patrol_change_id) meta.push(`<span>${esc(T("plan_source_patrol", p.patrol_change_id))}</span>`);
       else if (p.candidate_id) meta.push(`<span>${esc(T("plan_source_cand", p.candidate_id))}</span>`);
@@ -1456,16 +1490,19 @@
       if (p.content_digest) meta.push(`<span>${esc(T("plan_digest"))} <code title="${esc(p.content_digest)}">${esc(p.content_digest.slice(0, 12))}</code></span>`);
       if (p.md_file) meta.push(`<span><button type="button" class="link-btn" data-act="file" data-path="${esc(p.md_file)}" data-title="${esc(p.id)}">${esc(T("view_plan_md"))}</button></span>`);
       const staleHead = p.approve_cmd ? T("plan_stale") : T("plan_stale_unapprovable");
-      const staleBanner = !imp && p.status === "stale" ? notice("bad", "!", staleHead, p.stale_reason || "") : "";
+      const staleBanner = !imp && !fix && p.status === "stale" ? notice("bad", "!", staleHead, p.stale_reason || "") : "";
       const rejectedBanner = !imp && p.status === "rejected" ? notice("warn", "✕", T("plan_rejected_note"), p.reject_reason || "") : "";
-      const nextStepHtml = renderPlanNextStep(v, p, imp);
-      const impHtml = imp ? renderImprovementSection(p, imp, stageInfo) : "";
-      const bodyHtml = `${renderPlanScope(p)}${renderPlanChecks(p)}${renderPlanContext(p, !imp)}`;
+      const nextStepHtml = fix ? desk.fixHtml(fix) + desk.resultHtml(fix, p.manual_acceptance || []) : renderPlanNextStep(v, p, imp);
+      // 窗口里已经列出改动和检查，逐轮记录放进折叠区。
+      const recordKey = `record-${p.id}`;
+      const impHtml = !imp ? "" : !fix ? renderImprovementSection(p, imp, stageInfo)
+        : fix.status === "running" ? "" : `<details class="more" data-key="${esc(recordKey)}"${S.open[recordKey] ? " open" : ""}><summary>${esc(T("imp_title"))}</summary><div class="more-body">${renderImprovementSection(p, imp, stageInfo)}</div></details>`;
+      const bodyHtml = `${renderPlanScope(p)}${renderPlanChecks(p)}${renderPlanContext(p, !imp && !fix?.result)}`;
       const moreKey = `plan-more-${p.id}`;
-      const planBodyHtml = (imp || p.status === "rejected")
+      const planBodyHtml = (fix ? fix.status !== "prepared" : imp || p.status === "rejected")
         ? `<details class="more" data-key="${esc(moreKey)}"${S.open[moreKey] ? " open" : ""}><summary>${esc(T("plan_more_details"))}</summary><div class="more-body">${bodyHtml}</div></details>`
         : bodyHtml;
-      const rejectRow = (!imp && canRunActions(v) && p.reject_cmd && p.status !== "rejected")
+      const rejectRow = (!imp && !fix && canRunActions(v) && p.reject_cmd && p.status !== "rejected")
         ? `<div class="plan-reject"><p class="next-hint">${esc(T("reject_label"))}</p>${cmdRow(p.reject_cmd, T("reject_cmd"), { quiet: true, wrap: true })}</div>`
         : "";
       return `<article class="plan" data-key="plan-${esc(p.id)}">
@@ -1473,7 +1510,7 @@
           <div class="plan-title"><span class="sg-id mono">${esc(p.id)}</span><h3>${esc(p.title)}</h3><span class="stage tone-${stageInfo.chipCls}"><i class="dot" aria-hidden="true"></i>${esc(stageInfo.chipLabel)}</span></div>
           <div class="plan-meta">${meta.join("")}</div>
         </header>
-        ${renderPlanFlow(stageInfo)}
+        ${fix ? "" : renderPlanFlow(stageInfo)}
         ${staleBanner}${rejectedBanner}
         ${nextStepHtml}
         ${impHtml}
@@ -1597,6 +1634,66 @@
     }
   }
 
+  // ---------- 热场与底栏 ----------
+  function renderField(v) {
+    const item = v && S.tab === "actions" ? currentItem(v) : null;
+    const fix = item && desk?.fixOf(v.id, item.id);
+    const mode = !v ? "home" : S.tab !== "actions" ? "archive" : v.status === "running" && !v.report ? "scan" : fix ? "work" : item ? "focus" : "archive";
+    const app = $("#app");
+    if (app) app.dataset.mode = mode;
+    const list = v ? queueItems(v) : [];
+    const spots = list.map((x) => {
+      const f = desk?.fixOf(v.id, x.id);
+      return { id: x.id, loc: (x.locations || [])[0], level: (x.impact || {}).level, active: x === item, cool: f?.status === "applied", busy: f?.status === "running" || f?.status === "cancelling", label: f ? desk.stageLabel(f) : "", title: x.title };
+    });
+    const outline = v?.profile?.outline || null;
+    const progress = mode === "scan" ? S.pct : null;
+    const sig = JSON.stringify([v?.id, !!outline, spots, progress, mode, theme, lang]);
+    if (sig === S.fieldSig) return;
+    S.fieldSig = sig;
+    const back = document.activeElement?.dataset?.act === "focus" ? focusKey(document.activeElement) : null;
+    setHTML("#marks", spots.map((s, i) => `<button type="button" class="mark lv-${esc(s.level || "none")}${s.active ? " on" : ""}${s.cool ? " cool" : ""}" data-spot="${esc(s.id)}" data-act="focus" data-id="${esc(s.id)}"${s.active ? ' aria-current="true"' : ""} title="${esc(s.title)}${s.loc ? `\n${esc(s.loc)}` : ""}"><b>${i + 1}</b><span>${esc(s.label || s.title)}</span></button>`).join(""));
+    if (back) findByKey(back, $("#marks"))?.focus?.({ preventScroll: true });
+    heat?.set({ outline, spots, theme, progress, idle: mode === "home" });
+  }
+
+  function renderDock(v) {
+    const el = $("#dock");
+    if (!el) return;
+    const list = v && S.tab === "actions" ? queueItems(v) : [];
+    const item = list.length ? currentItem(v) : null;
+    const act = item && desk ? desk.dock(item, v) : { say: "", acts: "" };
+    const i = list.indexOf(item);
+    const step = (to, label, icon) => `<button type="button" class="icon-btn" data-act="focus" data-origin="${label}" data-id="${esc(list[to]?.id || "")}"${list[to] ? "" : " disabled"} title="${esc(T(label))}" aria-label="${esc(T(label))}">${icon}</button>`;
+    const html = !item ? "" : `<div class="dock-nav">${step(i - 1, "prev_item", ICON.left)}<span><b>${i + 1}</b> / ${list.length}</span>${step(i + 1, "next_item", ICON.right)}</div>
+      <div class="dock-say">${act.say}</div><div class="dock-acts">${act.acts}</div>`;
+    if (html === S.dockSig) return;
+    S.dockSig = html;
+    const back = el.contains?.(document.activeElement) ? focusKey(document.activeElement) : null;
+    el.innerHTML = html;
+    el.hidden = !html;
+    desk?.ticktock();
+    if (back) (findByKey(back, el) || $(".primary", el))?.focus?.({ preventScroll: true });
+  }
+
+  function focusItem(id) {
+    const v = S.view;
+    if (!v || !queueItems(v).some((x) => x.id === id)) return;
+    const ids = queueItems(v).map((x) => x.id);
+    const same = S.tab === "actions" && currentItem(v).id === id;
+    const forward = ids.indexOf(id) >= ids.indexOf(currentItem(v).id);
+    const go = () => {
+      S.item = id;
+      if (S.tab !== "actions") { S.tab = "actions"; S.explicitTab = true; setHash(); }
+      renderAll();
+      const sc = $("#scroller"); if (sc) sc.scrollTop = 0;
+    };
+    if (same) return;
+    if (!document.startViewTransition || reduced()) { go(); return; }
+    document.documentElement.dataset.dir = forward ? "next" : "prev";
+    document.startViewTransition(go);
+  }
+
   function renderViewBody(v) {
     if (S.tab === "actions") return renderActionsTab(v);
     if (S.tab === "progress") return renderProgressTab(v);
@@ -1620,69 +1717,17 @@
     }
   }
 
-  const desktop = !!(window.optiscoutDesktop && window.chrome?.webview);
-  let desktopBusy = false, pendingRun = null;
-
-  function desktopChoices() {
-    const icons = {
-      preview: '<path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/>',
-      sample: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
-      analyze: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6M10 7v6"/>',
-    };
-    return '<div class="desktop-choices">' + Object.entries(icons).map(([mode, icon]) =>
-      `<button type="button" data-act="desktop" data-mode="${mode}" ${desktopBusy ? "disabled" : ""}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>
-        <span><b>${esc(T("desk_" + mode))}</b><small>${esc(T("desk_" + mode + "_tip"))}</small></span>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`
-    ).join("") + "</div>";
-  }
-
-  function desktopStatus() {
-    if (!desktop) return;
-    const btn = $("#desktopNew");
-    btn.textContent = T(desktopBusy ? "desk_busy" : "desk_new");
-    btn.disabled = desktopBusy;
-    $$('[data-act="desktop"]').forEach(el => { el.disabled = desktopBusy; });
-  }
-
-  function openDesktopChoices() {
-    const dialog = $("#desktopDialog");
-    dialog.innerHTML = `<header><h2>${esc(T("desk_title"))}</h2>
-      <button type="button" class="icon-btn" data-act="desk-close" aria-label="${esc(T("close"))}">${ICON.close}</button></header>
-      ${desktopChoices()}`;
-    dialog.showModal();
-  }
-
-  if (desktop) {
-    document.documentElement.classList.add("desktop");
-    window.chrome.webview.addEventListener("message", ({ data }) => {
-      if (data.event === "started") {
-        desktopBusy = true;
-        pendingRun = { id: data.id, tab: data.mode === "preview" ? "overview" : "actions" };
-        setSidebarOpen(false);
-        pollRuns();
-      } else if (data.event === "done") {
-        desktopBusy = false;
-        if (S.current === data.id) pollRun("refresh");
-        pollRuns();
-      } else if (data.event === "error") {
-        desktopBusy = false;
-        pendingRun = null;
-        pollRuns();
-      }
-      desktopStatus();
-    });
-  }
-
   function renderEmpty() {
     for (const id of ["#head", "#stepper", "#banner", "#tabs"]) setHTML(id, "");
+    renderField(null); renderDock(null);
     let heading = T("no_runs");
     let msg = T("no_runs_tip");
     let extra = cmdRow(T("no_runs_cmd"), T("copy"));
-    if (desktop) {
-      heading = T("desk_title");
-      msg = T("desk_intro");
-      extra = desktopChoices();
+    document.title = "optiscout";
+    if (desk && !S.current && !S.missingRequested && !S.loadError) {
+      const home = desk.home();
+      if (home) setHTML("#view", home);
+      return;
     }
     if (S.current && !S.loadError) {
       heading = T("loading");
@@ -1696,7 +1741,6 @@
       msg = `${T("load_fail")}：${S.loadError}`;
       extra = "";
     }
-    document.title = "optiscout";
     setHTML("#view", `<div class="empty"><div class="empty-box">
       <img src="/static/icon.svg" alt="" width="32" height="32">
       <h2>${esc(heading)}</h2>
@@ -1719,21 +1763,18 @@
     renderBanner(S.view);
     renderTabs(S.view);
     renderView();
+    renderField(S.view); renderDock(S.view);
     restoreUi(snap);
   }
 
   function switchTab(tab, opt = {}) {
     if (!S.view) return;
-    const snap = captureUi();
+    captureUi();
     S.tab = tab; S.explicitTab = true; setHash();
-    renderTabs(S.view); renderBanner(S.view); renderView();
+    renderTabs(S.view); renderBanner(S.view); renderView(); renderField(S.view); renderDock(S.view);
     const sc = $("#scroller");
     const tabs = $("#tabs");
-    if (sc && tabs && opt.keepTop !== true) {
-      // 切换标签后回到标签栏位置，而不是停在上个标签的滚动处
-      const top = Math.min(snap.top, tabs.offsetTop || 0);
-      sc.scrollTop = top;
-    }
+    if (sc && opt.keepTop !== true) sc.scrollTop = 0;
     if (opt.review) $("#view .plan")?.scrollIntoView?.({ block: "start" });
     const btn = findByKey({ act: "tab", tab }, tabs);
     if (opt.focus && btn && btn.focus) btn.focus({ preventScroll: true });
@@ -1854,7 +1895,7 @@
       sec("d_verify", `<p>${esc(item.verify || T("tbd"))}</p>`),
       (item.issues || []).length ? sec("d_issues", `<ul class="plain-list">${item.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`) : "",
       sec("d_refs", (item.refs || []).length ? item.refs.map(refCard).join("") : `<p class="note">${esc(T("d_no_refs"))}</p>`),
-      canPlan ? sec("d_plan", cmdRow(item.next_cmd, T("copy_plan"), { primary: true, wrap: true }) + `<p class="cmd-hint">${esc(T("resume_hint"))}</p>`) : "",
+      !desk && canPlan ? sec("d_plan", cmdRow(item.next_cmd, T("copy_plan"), { primary: true, wrap: true }) + `<p class="cmd-hint">${esc(T("resume_hint"))}</p>`) : "",
     ].join("");
     openDrawer({
       title: item.title,
@@ -1897,7 +1938,7 @@
     S.missingRequested = "";
     if (S.current !== id) {
       closeDrawer();
-      Object.assign(S, { current: id, view: null, stamp: "", sig: "", tab: tab || "actions", explicitTab: !!tab, loadError: "", open: {} });
+      Object.assign(S, { current: id, view: null, stamp: "", sig: "", tab: tab || "actions", explicitTab: !!tab, loadError: "", open: {}, item: "", pct: 0 });
       renderEmpty();
       const sc = $("#scroller"); if (sc) sc.scrollTop = 0;
     }
@@ -1963,7 +2004,7 @@
       if (sig === S.sig) { S.stamp = d.stamp; return; }
       const isFirstView = !S.view;
       S.view = d; S.stamp = d.stamp; S.sig = sig; S.loadError = "";
-      if (desktop && isFirstView && !S.explicitTab && d.dry && d.kind !== "patrol") {
+      if (desk && isFirstView && !S.explicitTab && d.dry && d.kind !== "patrol") {
         S.tab = "overview";
         setHash();
       }
@@ -1991,7 +2032,7 @@
     });
   }
   function applyI18n() {
-    desktopStatus();
+    desk?.relabel();
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
     $$("[data-i18n]").forEach((el) => { el.textContent = T(el.dataset.i18n); });
     $$("[data-i18n-ph]").forEach((el) => { el.placeholder = T(el.dataset.i18nPh); });
@@ -2038,13 +2079,8 @@
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-act]"); if (!a || a.disabled) return;
     const act = a.dataset.act;
-    if (desktop && act === "desk-new") openDesktopChoices();
-    else if (desktop && act === "desk-close") $("#desktopDialog").close();
-    else if (desktop && act === "desktop" && !desktopBusy) {
-      $("#desktopDialog").close();
-      window.chrome.webview.postMessage(a.dataset.mode);
-    }
-    else if (act === "select") selectRun(a.dataset.id);
+    if (act === "select") selectRun(a.dataset.id);
+    else if (act === "focus") focusItem(a.dataset.id);
     else if (act === "tab") {
       if (!S.view) return;
       switchTab(a.dataset.tab, { review: !!a.dataset.review, focus: true });
@@ -2067,12 +2103,12 @@
     } else if (act === "theme") {
       theme = theme === "dark" ? "light" : "dark";
       localStorage.setItem("os.theme", theme);
-      if (desktop) window.chrome.webview.postMessage("prefs:" + lang + ":" + theme);
+      desk?.prefs(lang, theme);
       applyTheme();
     } else if (act === "lang") {
       lang = lang === "zh" ? "en" : "zh";
       localStorage.setItem("os.lang", lang);
-      if (desktop) window.chrome.webview.postMessage("prefs:" + lang + ":" + theme);
+      desk?.prefs(lang, theme);
       applyI18n(); applyTheme(); renderSidebar(); renderAll();
       if (S.drawer && S.drawer.kind !== "item") renderDrawer(false);
     }
@@ -2090,7 +2126,6 @@
     const el = e.target;
     if (!el) return;
     if (el.id === "projSel") { S.projFilter = el.value || ""; renderSidebar(); }
-    else if (el.id === "runSel" && el.value) selectRun(el.value);
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -2106,6 +2141,22 @@
       if (!dr.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
       else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+      e.preventDefault(); setSidebarOpen(!$("#sidebar")?.classList?.contains?.("open")); return;
+    }
+    // 记录面板里用上下键选择
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target?.closest?.("#sidebar") && e.target.tagName !== "SELECT") {
+      const list = $$("#runs .run-item"); const i = list.indexOf(e.target);
+      e.preventDefault(); (e.key === "ArrowUp" && i <= 0 ? $("#q") : list[Math.min(list.length - 1, i + (e.key === "ArrowDown" ? 1 : -1))])?.focus?.();
+      return;
+    }
+    // 左右键换一条建议。焦点在输入框、代码区或弹层里时不抢。
+    if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && S.view && S.tab === "actions" && !S.drawer && !e.altKey && !e.ctrlKey && !e.metaKey &&
+        !e.target?.closest?.("input,select,textarea,pre,dialog,[role=tab],[role=radio],.palette,.diff-scroll,.cmd")) {
+      const list = queueItems(S.view); const next = list[list.indexOf(currentItem(S.view)) + (e.key === "ArrowRight" ? 1 : -1)];
+      if (next) { e.preventDefault(); focusItem(next.id); }
       return;
     }
     // 标签栏支持左右方向键
@@ -2128,11 +2179,25 @@
       return;
     }
     const tab = h.tab || "actions";
-    if (tab !== S.tab && S.view) { S.tab = tab; S.explicitTab = !!h.tab; renderTabs(S.view); renderBanner(S.view); renderView(); }
+    if (tab !== S.tab && S.view) { S.tab = tab; S.explicitTab = !!h.tab; renderAll(); }
   });
 
+  if (session && window.optiscoutDesk) {
+    desk = window.optiscoutDesk({
+      session, $, $$, esc, T, S, I18N, ICON, toast, closeDrawer,
+      lang: () => lang,
+      canRun: canRunActions,
+      severity: mapSeverity,
+      redraw: () => { if (S.view) renderAll(); },
+      refresh: () => pollRun("switch"),
+      // 打开刚开始的任务。记录目录可能晚一点才写好，等列表里出现后再切过去。
+      follow(id, tab) { pendingRun = { id, tab }; setSidebarOpen(false); pollRuns(); },
+      settle(failed) { if (failed) pendingRun = null; if (S.current) pollRun("refresh"); pollRuns(); },
+      focus: focusItem,
+    });
+  }
   applyTheme(); applyI18n(); renderEmpty();
-  if (desktop) window.chrome.webview.postMessage("ready");
+  desk?.ready();
   pollRuns();
   if (S.current && !S.requestedRun) pollRun("switch");
   setInterval(pollRuns, 5000);

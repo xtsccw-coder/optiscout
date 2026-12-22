@@ -47,7 +47,7 @@ class CmdLauncherTests(LocalCase):
         (folder / "optiscout.py").write_text(
             "import sys; print(sys.argv[1:]); sys.exit(17)", encoding="utf-8")
         result = subprocess.run(
-            ["cmd.exe", "/d", "/c", "optiscout.cmd"], cwd=folder,
+            ["cmd.exe", "/d", "/c", r".\optiscout.cmd"], cwd=folder,
             env=dict(os.environ, OPTISCOUT_NO_PAUSE="1"), stdin=subprocess.DEVNULL,
             capture_output=True, timeout=10)
         self.assertEqual(result.stdout.strip(), b"['web']")

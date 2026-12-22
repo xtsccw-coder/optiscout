@@ -39,7 +39,7 @@ WEBVIEW = {
 FILES = """
 LICENSE NOTICE config.default.json optiscout_ui.pyw assets/icon.ico
 tests/fixtures/fake.json tests/fixtures/sample_project/main.py tests/fixtures/sample_project/pyproject.toml
-optiscout/static/app.js optiscout/static/index.html optiscout/static/style.css optiscout/static/icon.svg
+optiscout/static/app.js optiscout/static/desktop.js optiscout/static/heat.js optiscout/static/index.html optiscout/static/style.css optiscout/static/icon.svg
 optiscout/vocab_data.json
 """.split()
 MODULES = """
