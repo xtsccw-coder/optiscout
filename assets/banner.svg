@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="248" viewBox="0 0 1120 248" role="img" aria-labelledby="title desc">
+  <title id="title">optiscout</title>
+  <desc id="desc">代码热成像。越热的地方越值得改，取景框对准最热的一处。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".4"><stop stop-color="#0C0A14"/><stop offset="1" stop-color="#1B1430"/></linearGradient>
+    <radialGradient id="dot"><stop offset="0" stop-color="#FFE896"/><stop offset=".34" stop-color="#FF8A3D"/><stop offset=".7" stop-color="#D42A72"/><stop offset="1" stop-color="#5A2A86"/></radialGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#FF8A3D" stop-opacity=".6"/><stop offset=".45" stop-color="#D42A72" stop-opacity=".32"/><stop offset="1" stop-color="#5A2A86" stop-opacity="0"/></radialGradient>
+    <radialGradient id="heat" gradientUnits="userSpaceOnUse" cx="800" cy="128" r="150"><stop offset="0" stop-color="#FFE08A"/><stop offset=".3" stop-color="#FF8A3D"/><stop offset=".62" stop-color="#D42A72"/><stop offset="1" stop-color="#463A7E"/></radialGradient>
+    <radialGradient id="warm" gradientUnits="userSpaceOnUse" cx="1010" cy="82" r="90"><stop offset="0" stop-color="#F0447A"/><stop offset=".6" stop-color="#7C2F8C"/><stop offset="1" stop-color="#463A7E"/></radialGradient>
+  </defs>
+  <rect width="1120" height="248" rx="20" fill="url(#bg)"/>
+  <circle cx="800" cy="128" r="124" fill="url(#glow)"/>
+  <circle cx="1010" cy="82" r="70" fill="url(#glow)" opacity=".45"/>
+  <g stroke-width="9" fill="none">
+    <path stroke="url(#heat)" d="M690 38H770M690 56H742M714 74H800M714 92H846M738 110H872M738 128H858M762 146H884M738 164H820M714 182H790M690 200H756M690 218H730"/>
+    <path stroke="url(#warm)" d="M944 46H1014M968 64H1044M968 82H1066M992 100H1040M944 136H1000M944 154H1030M968 172H1050M968 190H1012"/>
+  </g>
+  <path d="M756 104V84H776M848 84H868V104M868 152V172H848M776 172H756V152" fill="none" stroke="#F3F0FA" stroke-width="4"/>
+  <g transform="translate(56 62) scale(1.0625)">
+    <rect width="64" height="64" rx="8" fill="#120E20"/><circle cx="32" cy="32" r="14" fill="url(#dot)"/>
+    <path d="M10 22V10h12M42 10h12v12M54 42v12H42M22 54H10V42" fill="none" stroke="#F3F0FA" stroke-width="4.5"/>
+  </g>
+  <text x="142" y="119" font-family="Segoe UI,Arial,sans-serif" font-size="70" font-weight="700" letter-spacing="-3" fill="#F6F3FF">optiscout</text>
+  <text x="58" y="184" font-family="Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" font-size="25" fill="#CFC6E6">给代码拍张热成像，越热的地方越值得改。</text>
+</svg>
