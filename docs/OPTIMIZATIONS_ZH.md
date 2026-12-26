@@ -1,8 +1,14 @@
-# 巡逻和历史面板优化说明
+# 扫描、巡逻和历史面板优化说明
 
 [返回首页](../README.md) · [使用手册](usage.md) · [变更记录](../CHANGELOG.md)
 
 以下改动在开发分支上，尚未发布新版安装包。
+
+## 扫描文件夹和查看建议
+
+选中普通文件夹时，先判断它是不是 Git 工作区。不是工作区就直接按目录里的忽略规则扫描，不再接连询问提交、远端和分支信息。对 Git 项目，用一次状态查询同时拿到提交号和未提交改动；同一仓库内的不同子项目仍然分开记录。
+
+按 `Ctrl+K` 搜索历史，选中报告后可用左右方向键切换建议。代码热场现在按文件找行，移动鼠标时只检查指针所在列。只有代码轮廓或画布尺寸改变，才重新绘制底图。启用系统的减弱动画选项后，热点直接切换到新位置。
 
 ## 依赖升级不再漏报
 
@@ -30,8 +36,21 @@ Windows x64、Python 3.12.10，使用 500 条临时记录，通过本机 HTTP �
 
 首次加载和列表变化时仍传完整数据。字节数不含 HTTP 头，随目录名长度和样例内容变化。以上数字不包括模型执行和项目测试时间。
 
+[扫描测速脚本](../tools/benchmark_scan.py) 另测了两个临时项目，预热后各跑 5 次。与 `eb44407` 相比，`370579f` 的结果如下。两版在相同样例上的文件摘要、入口、行轮廓、摘录及索引校验值相同。
+
+| 本地项目概况 | Git 查询次数 | 耗时中位数 |
+| --- | ---: | ---: |
+| 普通目录，2 个文件 | 4 → 1 | 292.34 → 64.27 ms |
+| Git 项目，2,403 个文件，另有 240 个被忽略文件 | 10 → 7 | 1,102.77 → 893.00 ms |
+
+另在 Chrome 的 1,210 × 410 画布上检查了 240 个文件、24,000 个行块和 10 个建议热点。新旧版的 32 次选中位置与 250 次指针读数逐项相同。用例只验证定位和重绘，未测整个应用的帧率。
+
+
 ```powershell
 python -B -X utf8 tools/benchmark_panel.py --records 500 --rounds 9
+python -B -X utf8 tools/benchmark_scan.py --modules 60 --rounds 5
+node tests/heat_field.cjs
+python -B -X utf8 -m unittest discover -s tests -p "test_scan*.py"
 python -B -X utf8 -m unittest discover -s tests -p test_panel_history.py
 python -B -X utf8 -m unittest discover -s tests -p test_patrol.py
 ```
