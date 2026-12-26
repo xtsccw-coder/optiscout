@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tomllib
 import zlib
 from collections import deque
@@ -57,9 +58,11 @@ def extract_remotes(root):
     return remotes
 
 
-def project_key(root, remotes):
+def project_key(root, remotes, *, prefix=None):
     if remotes:
-        identity = remotes[0] + "/" + git(root, "rev-parse", "--show-prefix").strip("/")
+        if prefix is None:
+            prefix = git(root, "rev-parse", "--show-prefix")
+        identity = remotes[0] + "/" + prefix.strip("/")
     else:
         identity = os.path.normcase(str(root.resolve()))
     return hashlib.sha256(identity.encode("utf8")).hexdigest()[:16]
@@ -233,24 +236,34 @@ def _local_paths(root, limit, exclude):
                 yield (base / name).relative_to(root).as_posix()
 
 
-def files(root, limit, exclude, hashes=None, skipped_manifests=None, warnings=None):
-    repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
-    # 父仓库可能忽略整个目标目录，此时只解释目标内部的忽略规则。
-    if repo and git(root, "check-ignore", "--no-index", "."):
-        repo = False
-    paths = _git_paths(root, exclude) if repo else _local_paths(root, limit, exclude)
+def files(root, limit, exclude, hashes=None, skipped_manifests=None, warnings=None, *, use_git=None):
+    if use_git is None:
+        use_git = (git(root, "rev-parse", "--is-inside-work-tree") == "true"
+                   and not git(root, "check-ignore", "--no-index", "."))
+    paths = _git_paths(root, exclude) if use_git else _local_paths(root, limit, exclude)
     base = Path(root)
     for rel in paths:
-        path = fs_path(base / rel) if len(str(base / rel)) > 240 else base / rel
-        name = path.name
-        if (path.is_symlink() or not path.is_file()
-                or name.lower() == ".git" or name.lower().startswith(".env") or name.lower() in {
-                    "config.local.json", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"}
+        path = base / rel
+        if len(str(path)) > 240:
+            path = fs_path(path)
+        name = path.name.casefold()
+        if (name.startswith(".env") or name in {
+                ".git", "config.local.json", "id_rsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc"}
                 or path.suffix.lower() in {".pem", ".key", ".pfx", ".p12"}):
             continue
         try:
-            cap = 8 * 1024 * 1024 if limit == 524288 and name.casefold() in LOCK_NAMES else limit
-            raw = path.read_bytes() if path.stat().st_size <= cap else None
+            # 一次不跟随链接的查询即可同时判断类型和大小。
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            cap = 8 * 1024 * 1024 if limit == 524288 and name in LOCK_NAMES else limit
+            raw = None
+            if info.st_size <= cap:
+                with path.open("rb") as f:
+                    # 不为每个小文件预分配整个上限；文件增长时也不读入超限正文。
+                    raw = f.read(info.st_size + 1)
+                    if len(raw) > info.st_size:
+                        raw += f.read(cap + 1 - len(raw))
             if raw is not None and len(raw) <= cap and b"\0" not in raw:
                 try:
                     text = raw.decode("utf-8-sig")
@@ -392,25 +405,41 @@ def _compact_text(text):
     return packed if len(packed) < len(text) else text
 
 
+def _git_profile(root):
+    # 非仓库只需一次探测；子目录仍按实际仓库前缀区分项目。
+    inside, _, prefix = git(root, "rev-parse", "--is-inside-work-tree", "--show-prefix").partition("\n")
+    if inside.strip() != "true":
+        return dict(head=None, dirty=None, remotes=[]), "", False
+    status = git(root, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--ignore-submodules=all")
+    head = None
+    dirty = False
+    for line in status.splitlines():
+        if line.startswith("# branch.oid "):
+            value = line.removeprefix("# branch.oid ")
+            head = None if value == "(initial)" else value
+        elif line and not line.startswith("# "):
+            dirty = True
+    # 父仓库可能整体忽略目标子目录；此时只解释目标内部的忽略规则。
+    use_git = not prefix or not git(root, "check-ignore", "--no-index", ".")
+    return dict(head=head, dirty=dirty, remotes=extract_remotes(root)), prefix, use_git
+
+
 def profile(root, cfg, exclude=None, *, compact=False):
     root = Path(root).resolve()
     check_path(root)
     if not root.is_dir():
         raise ValueError("目标目录不存在")
-    head = git(root, "rev-parse", "HEAD")
-    repo = git(root, "rev-parse", "--is-inside-work-tree") == "true"
-    remotes = extract_remotes(root)
+    git_info, prefix, use_git = _git_profile(root)
     p = dict(name=root.name, languages={}, files=0, lines=0, dependencies=[], entries=[],
-             file_hashes={}, project_key=project_key(root, remotes),
-             plugins=set(), tests=set(), license=None, warnings=[],
-             git=dict(head=head or None, dirty=bool(git(root, "status", "--porcelain",
-                      "--ignore-submodules=all")) if repo else None, remotes=remotes))
+             file_hashes={}, project_key=project_key(root, git_info["remotes"], prefix=prefix),
+             plugins=set(), tests=set(), license=None, warnings=[], git=git_info)
     source = {}
     sizes = {}
     shapes = []
     chars = 0
     skipped = []
-    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped, p["warnings"]):
+    for rel, text in files(root, cfg["max_file_bytes"], exclude, p["file_hashes"], skipped, p["warnings"],
+                           use_git=use_git):
         name = Path(rel).name
         lang = {"Dockerfile": "Dockerfile", "Makefile": "Makefile"}.get(name, LANG.get(Path(rel).suffix[1:].lower(), "其他"))
         counts = p["languages"].setdefault(lang, dict(files=0, lines=0))

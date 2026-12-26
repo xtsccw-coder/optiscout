@@ -1,4 +1,6 @@
 import hashlib
+import io
+import stat
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,7 +44,9 @@ class ScanIgnoreTests(unittest.TestCase):
         self.enterContext(patch.object(Path, "is_file", lambda p: p.name != ".gitignore"
                                        or rel(p) in self.data))
         self.enterContext(patch.object(Path, "stat", lambda p: SimpleNamespace(st_size=len(read(p)))))
-        self.enterContext(patch.object(Path, "read_bytes", read))
+        self.enterContext(patch.object(Path, "lstat", lambda p: SimpleNamespace(
+            st_mode=stat.S_IFLNK if rel(p) in self.links else stat.S_IFREG, st_size=len(read(p)))))
+        self.enterContext(patch.object(Path, "open", lambda p, mode: io.BytesIO(read(p))))
         self.enterContext(patch.object(Path, "read_text", lambda p, *a, **kw: read(p).decode("utf8")))
 
     def walk(self, base):
@@ -127,6 +131,24 @@ class ScanIgnoreTests(unittest.TestCase):
         with patch.object(scan, "git", side_effect=["true", "", OSError("git failed")]):
             with self.assertRaisesRegex(OSError, "git failed"):
                 self.collect()
+
+    def test_file_growth_between_stat_and_read_is_bounded(self):
+        self.tree = {".": ([], ["main.py", "requirements.txt"])}
+        self.data = {"main.py": b"abc", "requirements.txt": b"x"}
+        handles = []
+
+        def open_growing(path, mode):
+            stream = io.BytesIO(b"pass" if path.name == "main.py" else b"z" * 10000)
+            handles.append(stream)
+            stream.close = lambda: None
+            return stream
+
+        skipped = []
+        with patch.object(Path, "open", open_growing):
+            data = list(scan.files(self.root, 4, None, skipped_manifests=skipped))
+        self.assertEqual(data, [("main.py", "pass")])
+        self.assertEqual(skipped, ["requirements.txt"])
+        self.assertEqual(handles[-1].tell(), 5)
 
     def test_contract_local_ignore_rules(self):
         self.tree = {".": (["skip", "src"], [".gitignore", "drop.py"]),
