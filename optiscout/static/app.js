@@ -1648,8 +1648,9 @@
     });
     const outline = v?.profile?.outline || null;
     const progress = mode === "scan" ? S.pct : null;
-    const sig = JSON.stringify([v?.id, !!outline, spots, progress, mode, theme, lang]);
-    if (sig === S.fieldSig) return;
+    const sig = JSON.stringify([v?.id, spots, progress, mode, theme, lang]);
+    if (sig === S.fieldSig && outline === S.fieldOutline) return;
+    S.fieldOutline = outline;
     S.fieldSig = sig;
     const back = document.activeElement?.dataset?.act === "focus" ? focusKey(document.activeElement) : null;
     setHTML("#marks", spots.map((s, i) => `<button type="button" class="mark lv-${esc(s.level || "none")}${s.active ? " on" : ""}${s.cool ? " cool" : ""}" data-spot="${esc(s.id)}" data-act="focus" data-id="${esc(s.id)}"${s.active ? ' aria-current="true"' : ""} title="${esc(s.title)}${s.loc ? `\n${esc(s.loc)}` : ""}"><b>${i + 1}</b><span>${esc(s.label || s.title)}</span></button>`).join(""));

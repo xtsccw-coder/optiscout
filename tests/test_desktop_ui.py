@@ -189,6 +189,13 @@ class DesktopReview(LocalCase):
 
 
 class HeatField(LocalCase):
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js 运行画布测试")
+    def test_heat_positions_and_canvas_reuse(self):
+        result = subprocess.run(["node", str(ROOT / "tests/heat_field.cjs")], capture_output=True,
+                                text=True, encoding="utf8", timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "HEAT_OK")
+
     def test_outline_has_shape_but_no_source(self):
         root = self.work / "demo"
         root.mkdir()

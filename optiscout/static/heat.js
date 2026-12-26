@@ -18,6 +18,8 @@ window.optiscoutHeat = (field, { reduced }) => {
   let W = 0, H = 0, dpr = 1, cols = 0, rows = 0;
   let data = { outline: null, spots: [], theme: "dark", progress: null, idle: false };
   let bars = [], names = [], spots = [], trail = new Float32Array(0);
+  const byFile = new Map(), columns = [];
+  let glowPixels, bodyPixels;
   let wander = [], raf = 0, sweep = 0, last = 0, lut = null, hovering = false;
 
   const ramp = (theme) => {
@@ -34,6 +36,7 @@ window.optiscoutHeat = (field, { reduced }) => {
   // ---------- 地形 ----------
   function terrain() {
     bars = []; names = [];
+    byFile.clear(); columns.length = 0;
     const files = Array.isArray(data.outline?.files) ? data.outline.files.filter((f) =>
       Array.isArray(f) && typeof f[0] === "string" && Number.isSafeInteger(f[1]) && typeof f[2] === "string") : [];
     if (!files.length || !W || !H) return;
@@ -57,6 +60,9 @@ window.optiscoutHeat = (field, { reduced }) => {
     let col = 0, line = 0;
     const step = data.outline.step || 1;
     for (const [path, lines, shape] of files) {
+      const key = norm(path);
+      if (!byFile.has(key)) byFile.set(key, []);
+      const fileBars = byFile.get(key);
       if (own && line) { col++; line = 0; }
       if (own || (colW > 60 && line === 0)) names.push({ x: side + col * pitch, w: colW, text: path });
       for (let i = 0; i < Math.max(1, shape.length); i++) {
@@ -65,6 +71,10 @@ window.optiscoutHeat = (field, { reduced }) => {
         const indent = code % 6; const len = Math.floor(code / 6);
         const unit = colW / 20;
         bars.push({ x: side + col * pitch + (len ? indent * unit : 0), y: top + line * row, w: len ? Math.max(2, Math.min(colW - indent * unit, len * unit * 1.25)) : 0, h: Math.max(1, row * .56), cx: side + col * pitch, cw: colW, path, from: i * step + 1, to: Math.min(lines, (i + 1) * step) });
+        const bar = bars.at(-1);
+        fileBars.push(bar);
+        if (!columns[col]) columns[col] = [];
+        columns[col].push(bar);
         line++;
       }
       line++;
@@ -78,14 +88,14 @@ window.optiscoutHeat = (field, { reduced }) => {
       const m = String(s.loc || "").match(/^(.*?)(?::(\d+)(?:-(\d+))?)?$/);
       if (!m) return { ...s, x: W / 2, y: H / 2, reach: 0, target: 0, heat: 0 };
       const path = norm(m[1]); const from = Number(m[2] || 1); const to = Math.max(from, Number(m[3] || from));
-      const hit = bars.filter((b) => norm(b.path) === path && b.to >= from && b.from <= to);
+      const hit = (byFile.get(path) || []).filter((b) => b.to >= from && b.from <= to);
       const row = bars[0]?.h || 6;
       const pos = hit.length
         ? { x: hit[0].cx + Math.min(hit[0].cw * .36, 90), y: (hit[0].y + hit.filter((b) => b.cx === hit[0].cx).at(-1).y + row) / 2, reach: hit.filter((b) => b.cx === hit[0].cx).length * row }
         : { x: W * (i + 1) / (data.spots.length + 1), y: H * (.42 + .16 * (i % 2)), reach: 0, lost: bars.length > 0 };
       // 代码已经改动、位置对不上时只留标签，不乱指地方发热。
       const target = pos.lost ? 0 : (s.cool ? .12 : (LEVEL[s.level] || .5) * (s.active ? 1 : .78)) * (s.busy ? .9 : 1);
-      return { ...s, ...pos, target, heat: old.has(s.id) ? old.get(s.id).heat : reduced() ? target : 0 };
+      return { ...s, ...pos, target, heat: reduced() ? target : old.get(s.id)?.heat ?? 0 };
     });
   }
 
@@ -98,6 +108,8 @@ window.optiscoutHeat = (field, { reduced }) => {
     for (const c of [canvas, mask.c, tint.c]) { c.width = Math.max(1, W * dpr); c.height = Math.max(1, H * dpr); }
     cols = Math.ceil(W / CELL) + 1; rows = Math.ceil(H / CELL) + 1;
     for (const l of [glow, body]) { l.c.width = cols; l.c.height = rows; }
+    glowPixels = glow.g.createImageData(cols, rows);
+    bodyPixels = body.g.createImageData(cols, rows);
     trail = new Float32Array(cols * rows);
     return true;
   }
@@ -111,7 +123,7 @@ window.optiscoutHeat = (field, { reduced }) => {
   }
 
   function heatmaps(time) {
-    const a = glow.g.createImageData(cols, rows); const b = body.g.createImageData(cols, rows);
+    const a = glowPixels, b = bodyPixels;
     const src = spots.map((s) => {
       const r = 22 + 46 * s.heat + Math.min(40, s.reach * .5); const pulse = s.busy && !reduced() ? .82 + .18 * Math.sin(time / 260) : 1;
       return { x: s.x, y: s.y, r2: 1 / (r * r), h: s.heat * pulse };
@@ -177,6 +189,7 @@ window.optiscoutHeat = (field, { reduced }) => {
 
   function frame(time) {
     raf = 0;
+    if (!W || !H || !lut || document.hidden) return;
     const dt = Math.min(50, time - last || 16); last = time;
     let moving = (data.progress != null || data.idle) && !reduced();
     for (const s of spots) {
@@ -193,8 +206,9 @@ window.optiscoutHeat = (field, { reduced }) => {
   }
   const ask = () => { if (!raf) raf = requestAnimationFrame(frame); };
 
-  function layout() {
-    size(); terrain(); place(); stencil(); marks(); ask();
+  function layout(rebuild) {
+    if (rebuild) { terrain(); stencil(); }
+    place(); marks(); ask();
   }
 
   // 编号标签放在热点旁边。互相挤住时往下让，仍留在画面内。
@@ -236,21 +250,30 @@ window.optiscoutHeat = (field, { reduced }) => {
       }
       ask();
     }
-    const b = bars.find((q) => x >= q.cx && x <= q.cx + q.cw && y >= q.y && y < q.y + q.h * 1.8);
+    // 只在指针所在列找行，不为每次移动扫描整个项目。
+    let b;
+    for (const column of columns) {
+      const first = column[0];
+      if (x < first.cx) break;
+      if (x > first.cx + first.cw) continue;
+      b = column.find(q => y >= q.y && y < q.y + q.h * 1.8);
+      if (b) break;
+    }
     const tip = field.querySelector(".readout");
     if (tip) { tip.textContent = b ? `${b.path}:${b.from}` : ""; hovering = !!b; }
   }
   field.addEventListener("pointermove", touch, { passive: true });
   field.addEventListener("pointerleave", () => { const tip = field.querySelector(".readout"); if (tip && hovering) tip.textContent = ""; hovering = false; });
-  new ResizeObserver(() => { if (size()) layout(); }).observe(field);
+  new ResizeObserver(() => { if (size()) layout(true); }).observe(field);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) ask(); });
 
   return {
     set(next) {
       const theme = next.theme !== data.theme || !lut;
+      const before = data.outline;
       data = { ...data, ...next };
       if (theme) lut = ramp(data.theme);
-      layout();
+      layout(size() || before !== data.outline);
     },
   };
 };
