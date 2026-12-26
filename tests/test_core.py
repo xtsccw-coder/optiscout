@@ -153,6 +153,36 @@ class ScanTests(LocalCase):
         self.assertIn("a", names)
         self.assertNotIn("keep", names)
 
+    def test_python_dependency_identity_keeps_original_declarations(self):
+        for file, before, after in [
+            ("requirements-dev.txt", "Friendly.Bard==1", "friendly--bard~=2.0"),
+            ("sub/pyproject.toml", " friendly_bard[cli]>=1", "Friendly.Bard[cli]~=2.0"),
+            ("uv.lock", "Friendly.Bard 1.0", "friendly-bard 2.0"),
+            ("sub/poetry.lock", "Friendly.Bard 1.0", "friendly_bard 2.0"),
+        ]:
+            with self.subTest(file=file):
+                if file.endswith(".lock"):
+                    old = dict(baseline_locks={file: [before]})
+                    new = dict(dependencies=[], locked_dependencies={file: [after]})
+                else:
+                    old = dict(baseline_dependencies=[dict(file=file, group="dev", spec=before)])
+                    new = dict(dependencies=[dict(file=file, group="dev", spec=after)])
+                delta, names = dependency_delta(old, new, {file})
+                self.assertEqual((delta["updated"], delta["added"], delta["removed"]), (1, 0, 0))
+                self.assertEqual((delta["items"][0]["before"], delta["items"][0]["after"]), (before, after))
+                self.assertIn("friendly_bard", names)
+                self.assertIn("friendly.bard", names)
+
+    def test_other_ecosystems_preserve_distinct_package_names(self):
+        for file, before, after in [("package.json", "@org/a.b 1", "@org/a-b 2"),
+                                    ("go.mod", "example.org/a~b v1.0.0", "example.org/a v2.0.0")]:
+            with self.subTest(file=file):
+                old = dict(baseline_dependencies=[dict(file=file, group="deps", spec=before)])
+                new = dict(dependencies=[dict(file=file, group="deps", spec=after)])
+                delta, names = dependency_delta(old, new, {file})
+                self.assertEqual((delta["updated"], delta["added"], delta["removed"]), (0, 1, 1))
+                self.assertIn(before.split()[0], names)
+
     def test_dependency_delta_counts_duplicates_and_never_pairs_ambiguous_versions(self):
         def rows(*specs):
             return [dict(file="requirements.txt", group="pip", spec=s) for s in specs]

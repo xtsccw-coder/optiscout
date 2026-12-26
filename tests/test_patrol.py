@@ -83,6 +83,32 @@ class PatrolTests(BatchCase):
         self.assertTrue(all(row["dependency_delta"] == delta for row in later["pushed"]))
         self.assertEqual(self.patrol(max_calls=0)["changes"], [])
 
+    def test_compatible_release_rechecks_only_the_relevant_candidate(self):
+        manifest = self.put("project/requirements.txt", "tenacity~=8.0\n")
+        self.patrol()
+        manifest.write_text("tenacity~=9.0\n", "utf8")
+        result = self.patrol()
+        self.assertEqual([c["candidate_id"] for c in result["changes"]], ["C03"])
+        self.assertEqual(result["changes"][0]["change_type"], "dependency_changed")
+        self.assertEqual(result["budget"]["calls_used"], 1)
+        self.assertEqual(self.patrol(max_calls=0)["changes"], [])
+
+    def test_normalized_package_references_are_specific_to_pypi(self):
+        python = self.put("project/requirements.txt", "friendly-bard~=1.0\n")
+        npm = self.put("project/package.json", '{"dependencies":{"other-lib":"1"}}')
+        self.patrol()
+        state = read(self.path)
+        # 唯一的关联是旧卡片中的参考名称，清单和卡片都可能有不同拼写。
+        refs = {"C01": ("pypi.org", "Friendly.Bard"), "C02": ("pypi.org", "Friendly--Bard"),
+                "C03": ("www.npmjs.com", "friendly.bard"), "G01": ("pypi.org", "Other.Lib")}
+        for candidate in state["candidates"].values():
+            host, name = refs[candidate["id"]]
+            candidate["card"]["refs"] = [dict(package_name=name, url=f"https://{host}/{name}", status="verified")]
+        save(self.path, **state)
+        python.write_text("friendly_bard~=2.0\n", "utf8")
+        npm.write_text('{"dependencies":{"other-lib":"2"}}', "utf8")
+        self.assertCountEqual([c["candidate_id"] for c in self.patrol()["changes"]], ["C01", "C02"])
+
     def test_lock_only_change_is_visible_without_an_open_candidate(self):
         self.options = replace(self.options, max_candidates=0)
         self.cfg["max_feature_gaps"] = 0

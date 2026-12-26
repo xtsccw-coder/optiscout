@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .budget import BudgetController, BudgetExceeded
 from .common import ID_RE, check_path, config, digest, read, resolve_role, save, write_lock
-from .dependencies import dependency_delta, description, is_manifest, limited_rows
+from .dependencies import dependency_delta, description, is_manifest, limited_rows, normalize_python_name
 from .pipeline import Pipeline, RunOptions, new_run, now
 from .privacy import Sanitizer, redact, safe_data, valid_url
 from .records import extract_resume_options, list_runs, optional, patrol_state_name, record_root, report_is_ready
@@ -64,7 +64,7 @@ def _uid(ref):
     if provider == "github" and ref.get("repo_id"):
         return "github:" + str(ref["repo_id"])
     if provider in ("npm", "pypi") and (name := ref.get("package_name") or ref.get("name")):
-        return provider + ":" + (re.sub("[-_.]+", "-", name) if provider == "pypi" else name).casefold()
+        return provider + ":" + (normalize_python_name(name) if provider == "pypi" else name.casefold())
     return ref["url"].rstrip("/").casefold()
 
 
@@ -185,15 +185,21 @@ def _change(key, uid, kind, value, ref=None, **extra):
                 fingerprint=digest([key, uid, kind, value]), ref=ref, **extra)
 
 
-def _affected(candidates, packages, manifests, source):
+def _affected(candidates, packages, manifests, source, python_names):
     """优先用包名、引用及所在子目录缩小范围，无法定位时保守复核。"""
     # 大规模更新时直接保守复核，避免对每个候选反复搜索数千个包名。
     if len(packages) > 128 or any(len(name) > 256 for name in packages):
         return {key for key, c in candidates.items() if _open(c)}
+    python_uids = {"pypi:" + name for name in python_names}
     match = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(packages))) + r")(?!\w)") if packages else None
     direct, nearby = set(), set()
     for key, c in candidates.items():
         if not _open(c):
+            continue
+        refs = c.get("card", {}).get("refs", [])
+        # 混合项目也只在 Python 依赖和 PyPI 参考之间按规范名查询。
+        if python_uids and any(_safe_ref(ref) and _uid(ref) in python_uids for ref in refs):
+            direct.add(key)
             continue
         paths = {loc.rpartition(":")[0] for loc in c["locations"]}
         if any(Path(m).parent != Path(".") and Path(path).is_relative_to(Path(m).parent)
@@ -201,7 +207,7 @@ def _affected(candidates, packages, manifests, source):
             nearby.add(key)
         text = " ".join([c["title"], *c.get("search_hints", []),
                          *(source.get(path, "") for path in paths),
-                         *(str(ref.get("package_name") or ref.get("name")) for ref in c.get("card", {}).get("refs", []))])
+                         *(str(ref.get("package_name") or ref.get("name")) for ref in refs)])
         text = text.casefold().replace("-", "_")
         if paths.intersection(manifests) or (match and match.search(text)):
             direct.add(key)
@@ -263,12 +269,13 @@ def _incremental(pipe, state, p, source, delta):
                                        obj["evidence_hash"]))
     if delta["deps_changed"]:
         manifests = {k: p["file_hashes"].get(k) for k in changed if is_manifest(k)}
-        details, packages = dependency_delta(state, p, manifests)
+        python_names = set()
+        details, packages = dependency_delta(state, p, manifests, python_names=python_names)
         delta["dependency_delta"] = details
         value = digest([p["dependencies"], manifests])
         manifest_hash = digest(manifests)
         paths = sorted(manifests)
-        for key in sorted(_affected(candidates, packages, manifests, source)):
+        for key in sorted(_affected(candidates, packages, manifests, source, python_names)):
             changes.append(_change(key, "local", "dependency_changed", value,
                                    manifests=paths, manifest_hash=manifest_hash, dependency_delta=details))
     return changes

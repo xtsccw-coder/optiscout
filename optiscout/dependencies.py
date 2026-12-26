@@ -102,7 +102,24 @@ def lock_packages(filename, text):
     return sorted(specs)
 
 
-def dependency_delta(state, profile, manifests):
+def normalize_python_name(name):
+    """按 PyPA 包名规范合并连续的点、下划线和连字符。"""
+    return re.sub(r"[-_.]+", "-", name).casefold()
+
+
+def _package_identity(file, spec):
+    """返回声明中的原名和可选的 Python 规范名。"""
+    filename = PurePosixPath(file).name.casefold()
+    if filename in {"pyproject.toml", "uv.lock", "poetry.lock"} or re.fullmatch(r"requirements.*\.txt", filename):
+        # ~= 是 Python 版本运算符，~ 在 Go 模块路径中却可以是名字的一部分。
+        match = re.match(r"\s*([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)(?=$|[\s\[(@;!<>=~])",
+                         spec, re.ASCII | re.IGNORECASE)
+        return (match[1], normalize_python_name(match[1])) if match else ("", None)
+    match = re.match(r"[\w@./~-]+", spec)
+    return (match[0] if match else ""), None
+
+
+def dependency_delta(state, profile, manifests, *, python_names=None):
     """按文件、依赖组和包名比较，先抵消完全相同的声明，再配对唯一的改动。"""
     unreadable = set(state.get("baseline_unparsed", [])) | set(profile.get("unparsed_manifests", []))
 
@@ -130,21 +147,25 @@ def dependency_delta(state, profile, manifests):
         new.update((path, group, spec) for spec in after)
 
     groups = defaultdict(lambda: ([], []))
+    names = set()
     for side, diff in enumerate((old - new, new - old)):
         for file, group, spec in diff.elements():
-            match = re.match(r"[\w@./~-]+", spec)
-            groups[file, group, match[0] if match else ""][side].append(spec)
+            original, python_name = _package_identity(file, spec)
+            name = python_name or original
+            groups[file, group, name][side].append(spec)
+            if python_name and python_names is not None:
+                python_names.add(python_name)
+            if name:
+                names.add(name.casefold().replace("-", "_"))
+                names.add(original.casefold().replace("-", "_"))
 
     result = dict(added=0, removed=0, updated=0, uncompared_locks=unknown, uncompared_manifests=unparsed)
-    names = set()
 
     def paired(group, name, before, after):
         # Go 校验文件可保留历史版本，不能仅凭记录的增删推断实际升级。
         return group != "go_sum" and name and len(before) == len(after) == 1
 
     for (_, group, name), (before, after) in groups.items():
-        if name:
-            names.add(name.casefold().replace("-", "_"))
         if paired(group, name, before, after):
             result["updated"] += 1
         else:
