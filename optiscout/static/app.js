@@ -326,7 +326,7 @@
   }
   const H = parseHash();
   const S = {
-    runs: [], projects: [], current: H.run || "", requestedRun: H.run || "", missingRequested: "",
+    runs: [], projects: [], runsStamp: "", current: H.run || "", requestedRun: H.run || "", missingRequested: "",
     projFilter: "", filter: "",
     view: null, stamp: "", sig: "", tab: H.tab || "actions", explicitTab: !!H.tab,
     drawer: null, drawerSeq: 0, drawerReturn: null, conn: true, fails: 0, polling: false, reqId: 0, loadError: "",
@@ -586,7 +586,7 @@
 
   function renderSidebar() {
     // 列表轮询时不要反复销毁正在使用的筛选框、选中项和键盘焦点。
-    const signature = JSON.stringify([lang, S.runs, S.projects, S.current, S.filter, S.projFilter]);
+    const signature = JSON.stringify([lang, S.runsStamp || [S.runs, S.projects], S.current, S.filter, S.projFilter]);
     if (S.sidebarSig === signature) return;
     S.sidebarSig = signature;
     if (!S.projects.some((p) => p.project_key === S.projFilter)) S.projFilter = "";
@@ -1952,16 +1952,25 @@
     if (runsBusy) { runsAgain = true; return; }
     runsBusy = true;
     try {
-      const d = await api("/api/runs");
-      S.runs = d.runs || [];
-      S.projects = d.projects || [];
+      const d = await api(S.runsStamp ? "/api/runs?stamp=" + enc(S.runsStamp) : "/api/runs");
+      if (!d.unchanged) {
+        S.runs = d.runs || [];
+        S.projects = d.projects || [];
+        S.runsStamp = d.stamp || "";
+      }
       setConn(true);
+      // 外部跳转和桌面任务可能指向列表里已有的记录，即使列表未变也要处理。
+      if (d.unchanged && !pendingRun && (!S.requestedRun || S.requestedRun === S.missingRequested)) return;
       if (pendingRun && S.runs.some(r => r.id === pendingRun.id)) {
         const { id, tab } = pendingRun;
         pendingRun = null;
         S.filter = S.projFilter = $("#q").value = "";
         selectRun(id, tab);
         return;
+      }
+      // 正在看的记录被移走或暂时读不到时，保留原选择，不自动展示另一个项目的操作。
+      if (S.current && !S.requestedRun && !S.runs.some(r => r.id === S.current)) {
+        S.requestedRun = S.current;
       }
       if (S.requestedRun) {
         if (S.runs.some((r) => r.id === S.requestedRun)) {
@@ -1978,7 +1987,7 @@
         renderSidebar(); renderEmpty();
         return;
       }
-      if (!S.current || !S.runs.some((r) => r.id === S.current)) {
+      if (!S.current) {
         const pick = S.runs.find((r) => r.status === "running") || S.runs[0];
         if (pick) { selectRun(pick.id); return; }
         closeDrawer();

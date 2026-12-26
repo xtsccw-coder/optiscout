@@ -634,7 +634,7 @@ class WebUiTests(LocalCase):
         self.assertTrue(all("link_safe" in c for c in view["report"]["competitors"]))
 
         # M1: 记录根目录无权限时返回 200 + warning 而非 500
-        with patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
+        with patch("optiscout.webui.os.scandir", side_effect=PermissionError("denied")):
             code_p, _, raw_p = self._get("/api/runs")
         self.assertEqual(code_p, 200)
         self.assertIn("warning", json.loads(raw_p))
@@ -1112,6 +1112,13 @@ function makeEl(id = "") {
 const els = Object.fromEntries(["projFilter","runs","runSel","head","stepper","banner","tabs","view","rail","toast","scrim","drawer","drawerHead","drawerTabs","drawerBody","conn","q"].map((k) => [k, makeEl(k)]));
 const listeners = {}, intervals = [];
 let failRead = false;
+let listing = "r1", listPolls = 0;
+const listReply = (url) => {
+  listPolls++;
+  if (url === "/api/runs?stamp=" + listing) return { unchanged: true };
+  return { stamp: listing, runs: [{ id: listing, project_key: "p", project_name: "demo", target: "T",
+    created: "2026-12-17T05:00:00", status: cur.status, kind: "run", has_report: !!cur.report }], projects: [] };
+};
 const item = {
   id: "C02", title: "去重", category: "performance", category_label: "性能",
   verdict: "adapt_implementation", verdict_label: "借鉴实现", status: "verified",
@@ -1135,9 +1142,7 @@ vm.runInNewContext(code, {
   setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn, ms) => (intervals.push({ fn, ms }), intervals.length),
   fetch: async (url) => ({
     ok: !failRead, status: failRead ? 422 : 200,
-    json: async () => url.startsWith("/api/runs")
-      ? { runs: [{ id: "r1", project_key: "p", project_name: "demo", target: "T", created: "2026-12-17T05:00:00", status: cur.status, kind: "run", has_report: !!cur.report }], projects: [] }
-      : cur,
+    json: async () => url.startsWith("/api/runs") ? listReply(url) : cur,
   }),
   document: { title: "", documentElement: { dataset: {}, lang: "zh-CN" }, querySelector: (s) => (s.startsWith("#") ? els[s.slice(1)] : makeEl()), querySelectorAll: () => [], addEventListener: (ev, fn) => { listeners[ev] = fn; } },
   window: { addEventListener: () => {} },
@@ -1145,6 +1150,18 @@ vm.runInNewContext(code, {
 (async () => {
   await new Promise((r) => setTimeout(r, 30));
   if (!els.view.innerHTML.includes('data-act="copy"')) throw new Error("done card missing copy");
+  const first = els.view.innerHTML;
+  await intervals[0].fn();
+  if (listPolls !== 2 || els.view.innerHTML !== first) throw new Error("unchanged list lost the current view");
+  listing = "other";
+  await intervals[0].fn();
+  await new Promise((r) => setImmediate(r));
+  if (!els.view.innerHTML.includes("找不到这条运行记录") || !els.view.innerHTML.includes("r1") ||
+      els.view.innerHTML.includes('data-act="copy"')) throw new Error("switched to another project after deletion");
+  listing = "r1";
+  await intervals[0].fn();
+  await new Promise((r) => setImmediate(r));
+  if (!els.view.innerHTML.includes('data-act="copy"')) throw new Error("restored run did not reopen");
   listeners.click({ target: { closest: () => ({ disabled: false, dataset: { act: "item", id: "C02" } }) } });
   if (!els.drawer.classList.contains("open") || !els.drawerBody.innerHTML.includes('data-act="copy"')) throw new Error("done drawer missing copy");
   cur = { ...cur, stamp: "s2", status: "running", state: { status: "running", incomplete: false } };

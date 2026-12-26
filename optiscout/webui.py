@@ -21,6 +21,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 
 from . import differential
 from .common import ID_RE, ROOT, VERSION, check_path, read as strict_read
@@ -297,17 +298,22 @@ def _dependency_view(raw):
     return result
 
 
-def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict | None = None) -> dict:
-    st = _obj(state)
-    patrol_doc = _safe_json(folder / "patrol.json")
-    proj_state = None
+def _project_patrol_path(root: Path, project_key: str | None, state: dict) -> Path | None:
     if isinstance(project_key, str) and SAFE_KEY_RE.fullmatch(project_key):
         try:
             proj_dir = check_path((root / "_projects" / project_key).resolve())
             proj_dir.relative_to(root.resolve())
-            proj_state = _safe_json(proj_dir / patrol_state_name(st))
-        except ValueError:
-            proj_state = None
+            return proj_dir / patrol_state_name(state)
+        except (ValueError, OSError):
+            pass
+    return None
+
+
+def _load_patrol(root: Path, folder: Path, project_key: str | None, state: dict | None = None) -> dict:
+    st = _obj(state)
+    patrol_doc = _safe_json(folder / "patrol.json")
+    path = _project_patrol_path(root, project_key, st)
+    proj_state = _safe_json(path) if path else None
     is_patrol_kind = st.get("kind") == "patrol"
     derived_status = _derive_status(st) if st else "idle"
     raw_state_status = st.get("status")
@@ -695,10 +701,36 @@ def _load_plans(folder: Path, evaluated_plans=None, state: dict | None = None) -
 TARGET_STAMP_FILE_LIMIT = 200
 
 
-def _target_plan_stamp(folder: Path, plan_jsons: list[Path]) -> str | None:
+def _file_stamp(path: Path):
+    # 编辑器和记录写入器可能用同尺寸、同时间的文件原子替换旧文件。
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
+
+
+class _SummaryKey(NamedTuple):
+    folder: Path
+    state: tuple
+    report: tuple | None
+    plans_count: int
+
+
+def _summary_key(folder: Path) -> _SummaryKey:
+    """列表只展示状态、报告摘要和方案数量，不应逐个扫描执行日志和试改目录。"""
+    state = _file_stamp(folder / "state.json")
+    try:
+        report = _file_stamp(folder / "report.json")
+    except FileNotFoundError:
+        report = None
+    plans = folder / "plans"
+    count = 0
+    if plans.is_dir() and not plans.is_symlink() and not plans.is_junction():
+        count = sum(1 for _ in plans.glob("*.json"))
+    return _SummaryKey(folder, state, report, count)
+
+
+def _target_plan_stamp(st: dict, plan_jsons: list[Path]) -> str | None:
     """R2-S1 + R2-L1：零子进程只读感知目标文件与 .git 变更；超文件上限时返回 None 取消 unchanged 短路，异常全捕获绝不返 500。"""
-    st = _safe_json(folder / "state.json")
-    target = (st or {}).get("target")
+    target = st.get("target")
     if not isinstance(target, str) or not target.strip():
         return "-"
     try:
@@ -721,8 +753,7 @@ def _target_plan_stamp(folder: Path, plan_jsons: list[Path]) -> str | None:
     for rel in sorted(rel_files):
         try:
             fp = _plan_path(root, rel)
-            fst = fp.stat()
-            tokens.append(f"{rel}:{fst.st_mtime_ns}:{fst.st_size}")
+            tokens.append(f"{rel}:{_file_stamp(fp)}")
         except (OSError, ValueError):
             tokens.append(f"{rel}:-")
     git_dir = root / ".git"
@@ -731,30 +762,26 @@ def _target_plan_stamp(folder: Path, plan_jsons: list[Path]) -> str | None:
             head_file = git_dir / "HEAD"
             if head_file.is_symlink() or head_file.is_junction():
                 raise OSError("symlink")
-            hst = head_file.stat()
-            tokens.append(f"HEAD:{hst.st_mtime_ns}:{hst.st_size}")
+            tokens.append(f"HEAD:{_file_stamp(head_file)}")
             head_txt = head_file.read_text("utf-8", errors="ignore").strip()
             if head_txt.startswith("ref:"):
                 ref_rel = head_txt[4:].strip()
                 ref_path = check_path((git_dir / ref_rel).resolve())
                 if ref_path.is_relative_to(git_dir.resolve()) and not ref_path.is_symlink() and not ref_path.is_junction():
-                    rst = ref_path.stat()
-                    tokens.append(f"REF:{rst.st_mtime_ns}:{rst.st_size}")
+                    tokens.append(f"REF:{_file_stamp(ref_path)}")
             packed = git_dir / "packed-refs"
             if packed.is_file() and not packed.is_symlink() and not packed.is_junction():
-                pst = packed.stat()
-                tokens.append(f"PKD:{pst.st_mtime_ns}:{pst.st_size}")
+                tokens.append(f"PKD:{_file_stamp(packed)}")
     except (OSError, ValueError):
         tokens.append("GIT:err")
     return hashlib.sha256("|".join(tokens).encode("utf-8")).hexdigest()[:16] if tokens else "-"
 
 
-def run_stamp(folder: Path, *, include_target: bool = False) -> str:
+def run_stamp(folder: Path, *, include_target: bool = False, root: Path | None = None) -> str:
     parts = []
     for name in STAMP_FILES:
         try:
-            st = (folder / name).stat()
-            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+            parts.append(_file_stamp(folder / name))
         except OSError:
             parts.append("-")
     plans_dir = folder / "plans"
@@ -762,21 +789,30 @@ def run_stamp(folder: Path, *, include_target: bool = False) -> str:
     try:
         if plans_dir.is_dir() and not plans_dir.is_symlink() and not plans_dir.is_junction():
             files = sorted((p for p in plans_dir.iterdir() if p.is_file()), key=lambda p: p.name)
-            items = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in files)
-            parts.append(str(hash(items)))
+            parts.append([(p.name, _file_stamp(p)) for p in files])
             plan_jsons = [p for p in files if p.suffix.lower() == ".json"]
     except OSError:
         parts.append("-")
     try:
-        parts.extend(f"{p.parent.name}/{p.stat().st_mtime_ns}/{p.stat().st_size}" for p in improvement_paths(folder))
+        parts.extend((p.parent.name, _file_stamp(p)) for p in improvement_paths(folder))
     except OSError:
         parts.append("-")
+    state = _safe_json(folder / "state.json") if root is not None or (include_target and plan_jsons) else None
+    if root is not None and state:
+        # 同一项目的新巡逻会更新旧记录详情里的跟踪时间，但不会改动旧运行目录。
+        project = state.get("project_key") or (_safe_json(folder / "profile.json") or {}).get("project_key")
+        patrol_path = _project_patrol_path(root, project, state)
+        if patrol_path:
+            try:
+                parts.append(_file_stamp(patrol_path))
+            except OSError:
+                parts.append("-")
     if include_target and plan_jsons:
-        target_tok = _target_plan_stamp(folder, plan_jsons)
+        target_tok = _target_plan_stamp(state or {}, plan_jsons)
         if target_tok is None:
             return ""
         parts.append(target_tok)
-    return "|".join(parts)
+    return hashlib.sha256(json.dumps(parts).encode("ascii")).hexdigest()
 
 
 def run_summary(folder: Path, state: dict, report: dict | None, *, run_id: str | None = None, plans_count: int = 0) -> dict:
@@ -816,13 +852,13 @@ def run_summary(folder: Path, state: dict, report: dict | None, *, run_id: str |
 
 
 def run_view(cfg: dict, folder: Path, *, run_id: str | None = None) -> dict:
-    stamp = run_stamp(folder, include_target=True)
+    root = record_root(cfg)
+    stamp = run_stamp(folder, include_target=True, root=root)
     bundle = load_run_state(folder)
     state = bundle.get("state")
     if not isinstance(state, dict):
         raise ValueError("state.json 缺失或格式无效")
     report = _resolve_report(folder, bundle)
-    root = record_root(cfg)
     project_key = state.get("project_key") or _obj(bundle.get("profile")).get("project_key")
     patrol = _load_patrol(root, folder, project_key, state)
     plans = _load_plans(folder, bundle.get("plans"), state)
@@ -962,7 +998,7 @@ class PanelServer(ThreadingHTTPServer):
             self.desktop_api.close()
         super().server_close()
 
-    def run_map(self) -> tuple[dict[str, Path], str | None]:
+    def run_map(self, *, only: str | None = None) -> tuple[dict[str, Path], str | None]:
         out: dict[str, Path] = {}
         warning: str | None = None
         try:
@@ -974,17 +1010,22 @@ class PanelServer(ThreadingHTTPServer):
             warning = "无法读取运行记录目录，请检查目录权限或配置"
         if root is not None and root_ok:
             try:
-                for folder in root.iterdir():
-                    try:
-                        if folder.name == "_projects" or folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+                with os.scandir(root) as entries:
+                    for entry in entries:
+                        # 只从真实目录名中精确匹配，不把请求参数拼进文件路径。
+                        if entry.name == "_projects" or (only is not None and entry.name != only):
                             continue
-                        if (folder / "state.json").is_file():
-                            out[folder.name] = folder
-                    except OSError:
-                        continue
+                        try:
+                            if not entry.is_dir(follow_symlinks=False) or entry.is_junction():
+                                continue
+                            folder = root / entry.name
+                            if (folder / "state.json").is_file():
+                                out[entry.name] = folder
+                        except OSError:
+                            continue
             except OSError:
                 warning = "无法读取运行记录目录，请检查目录权限"
-        if self.extra_run is not None and self.extra_run_id:
+        if self.extra_run is not None and self.extra_run_id and only in (None, self.extra_run_id):
             try:
                 if self.extra_run.is_dir() and (self.extra_run / "state.json").is_file():
                     out[self.extra_run_id] = self.extra_run
@@ -996,38 +1037,38 @@ class PanelServer(ThreadingHTTPServer):
         runs = []
         mapping, warning = self.run_map()
         skipped = 0
+        with self._lock:
+            previous = self._cache
+        summaries = {}
         for name, folder in sorted(mapping.items(), reverse=True):
             try:
-                key = run_stamp(folder)
+                key = _summary_key(folder)
             except OSError:
                 skipped += 1
                 continue
-            with self._lock:
-                hit = self._cache.get(name)
+            hit = previous.get(name)
             if not hit or hit[0] != key:
                 try:
                     state = optional(folder / "state.json")
-                    if not state or state.get("kind") == "probe":
-                        with self._lock:
-                            self._cache.pop(name, None)
+                    if not state:
+                        skipped += 1
+                        continue
+                    if state.get("kind") == "probe":
                         continue
                     report = optional(folder / "report.json") if report_is_ready(state) else None
-                    plans_dir = folder / "plans"
-                    plans_n = (
-                        len(list(plans_dir.glob("*.json")))
-                        if plans_dir.is_dir() and not plans_dir.is_symlink() and not plans_dir.is_junction()
-                        else 0
-                    )
-                    summary = run_summary(folder, state, report, run_id=name, plans_count=plans_n)
+                    summary = run_summary(folder, state, report, run_id=name, plans_count=key.plans_count)
+                    if key.report and report_is_ready(state) and not report:
+                        # 文件仍在但暂时读不到。展示状态，下次再读，不缓存缺失的报告。
+                        runs.append(summary)
+                        continue
                 except Exception:  # noqa: BLE001 - 单条损坏记录不能拖垮列表
-                    with self._lock:
-                        self._cache.pop(name, None)
                     skipped += 1
                     continue
                 hit = (key, summary)
-                with self._lock:
-                    self._cache[name] = hit
             runs.append(hit[1])
+            summaries[name] = hit
+        with self._lock:
+            self._cache = summaries
         runs.sort(key=lambda r: (r.get("created") or "", r["id"]), reverse=True)
         projects: dict[str, dict] = {}
         for row in runs:
@@ -1106,19 +1147,23 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ping":
                 return self._json({"app": APP_ID, "version": 1, "record_root": str(record_root(self.server.cfg))})
             if path == "/api/runs":
-                return self._json(self.server.runs_payload())
-            mapping, _ = self.server.run_map()
+                payload = self.server.runs_payload()
+                stamp = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+                if q.get("stamp") == stamp:
+                    return self._json({"unchanged": True})
+                return self._json(dict(payload, stamp=stamp))
             run_id = q.get("id", "")
+            mapping, _ = self.server.run_map(only=run_id)
             folder = mapping.get(run_id)
             if folder is None:
                 return self._json({"error": "找不到这条运行记录"}, 404)
             if path == "/api/run":
-                try:
-                    cur_stamp = run_stamp(folder, include_target=True)
-                except (OSError, ValueError):
-                    cur_stamp = ""
-                if q.get("stamp") and cur_stamp and q["stamp"] == cur_stamp:
-                    return self._json({"unchanged": True})
+                if q.get("stamp"):
+                    try:
+                        if q["stamp"] == run_stamp(folder, include_target=True, root=record_root(self.server.cfg)):
+                            return self._json({"unchanged": True})
+                    except (OSError, ValueError):
+                        pass
                 try:
                     return self._json(run_view(self.server.cfg, folder, run_id=run_id))
                 except (ValueError, OSError, TypeError, KeyError, AttributeError):
