@@ -2222,7 +2222,14 @@
   desk?.ready();
   pollRuns();
   if (S.current && !S.requestedRun) pollRun("switch");
-  setInterval(pollRuns, 5000);
-  setInterval(() => pollRun(false), 2000);
-  setInterval(() => pollRun("refresh"), 30000);
+  // 后台页面不定时遍历整个历史目录。桌面任务跟踪和主动切换仍可直接请求数据。
+  const visible = fn => () => !document.hidden && fn();
+  setInterval(visible(pollRuns), 5000);
+  setInterval(visible(() => pollRun(false)), 2000);
+  setInterval(visible(() => pollRun("refresh")), 30000);
+  document.addEventListener("visibilitychange", visible(() => {
+    pollRuns();
+    if (!S.requestedRun) pollRun(false);
+    desk?.ticktock();
+  }));
 })();

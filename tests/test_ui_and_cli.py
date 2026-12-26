@@ -1112,7 +1112,7 @@ function makeEl(id = "") {
 const els = Object.fromEntries(["projFilter","runs","runSel","head","stepper","banner","tabs","view","rail","toast","scrim","drawer","drawerHead","drawerTabs","drawerBody","conn","q"].map((k) => [k, makeEl(k)]));
 const listeners = {}, intervals = [];
 let failRead = false;
-let listing = "r1", listPolls = 0;
+let listing = "r1", listPolls = 0, detailPolls = 0, hidden = false;
 const listReply = (url) => {
   listPolls++;
   if (url === "/api/runs?stamp=" + listing) return { unchanged: true };
@@ -1142,9 +1142,9 @@ vm.runInNewContext(code, {
   setTimeout: () => 1, clearTimeout: () => {}, setInterval: (fn, ms) => (intervals.push({ fn, ms }), intervals.length),
   fetch: async (url) => ({
     ok: !failRead, status: failRead ? 422 : 200,
-    json: async () => url.startsWith("/api/runs") ? listReply(url) : cur,
+    json: async () => url.startsWith("/api/runs") ? listReply(url) : (detailPolls++, cur),
   }),
-  document: { title: "", documentElement: { dataset: {}, lang: "zh-CN" }, querySelector: (s) => (s.startsWith("#") ? els[s.slice(1)] : makeEl()), querySelectorAll: () => [], addEventListener: (ev, fn) => { listeners[ev] = fn; } },
+  document: { get hidden() { return hidden; }, title: "", documentElement: { dataset: {}, lang: "zh-CN" }, querySelector: (s) => (s.startsWith("#") ? els[s.slice(1)] : makeEl()), querySelectorAll: () => [], addEventListener: (ev, fn) => { listeners[ev] = fn; } },
   window: { addEventListener: () => {} },
 });
 (async () => {
@@ -1153,6 +1153,16 @@ vm.runInNewContext(code, {
   const first = els.view.innerHTML;
   await intervals[0].fn();
   if (listPolls !== 2 || els.view.innerHTML !== first) throw new Error("unchanged list lost the current view");
+  const detailsBefore = detailPolls;
+  hidden = true;
+  listeners.visibilitychange();
+  for (const timer of intervals) await timer.fn();
+  await new Promise((r) => setImmediate(r));
+  if (listPolls !== 2 || detailPolls !== detailsBefore) throw new Error("hidden tab still queried records");
+  hidden = false;
+  listeners.visibilitychange();
+  await new Promise((r) => setImmediate(r));
+  if (listPolls !== 3 || detailPolls !== detailsBefore + 1) throw new Error("visible tab did not refresh immediately");
   listing = "other";
   await intervals[0].fn();
   await new Promise((r) => setImmediate(r));

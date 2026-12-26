@@ -24,6 +24,8 @@
 
 摘要列表只检查它实际展示的内容，不为每条历史记录遍历执行日志。打开详情仍会检查对应的文件、试改记录和方案目标。审批与写入前的检查没有省略。
 
+浏览器通知面板已隐藏时，暂停列表和详情的定时读取，包括每 30 秒的完整详情刷新。回到面板会立即检查变化。此项只影响页面定时刷新，桌面任务跟踪、试改和主动切换记录仍可请求数据。
+
 ## 实测与复查
 
 Windows x64、Python 3.12.10，使用 500 条临时记录，通过本机 HTTP 预热后重复 9 次，取中位数。两个版本使用同一份 [测速脚本](../tools/benchmark_panel.py)。
@@ -35,6 +37,8 @@ Windows x64、Python 3.12.10，使用 500 条临时记录，通过本机 HTTP �
 | 列表未变时的响应正文 | 249,056 字节 | 19 字节 |
 
 首次加载和列表变化时仍传完整数据。字节数不含 HTTP 头，随目录名长度和样例内容变化。以上数字不包括模型执行和项目测试时间。
+
+在无界面 Chrome 中模拟页面隐藏 31 秒，保持浏览器计时器运行，用真实本机服务打开 500 条记录中的一条，期间改名。与 `0c1a117` 相比，列表与详情的定时请求合计从 **21 次变为 0 次**。恢复可见后，标题和列表都显示了新名称。实际后台计时器可能被浏览器限速，这里统计请求数，不推算电量。
 
 [扫描测速脚本](../tools/benchmark_scan.py) 另测了两个临时项目，预热后各跑 5 次。与 `eb44407` 相比，`370579f` 的结果如下。两版在相同样例上的文件摘要、入口、行轮廓、摘录及索引校验值相同。
 
@@ -52,6 +56,7 @@ python -B -X utf8 tools/benchmark_scan.py --modules 60 --rounds 5
 node tests/heat_field.cjs
 python -B -X utf8 -m unittest discover -s tests -p "test_scan*.py"
 python -B -X utf8 -m unittest discover -s tests -p test_panel_history.py
+python -B -X utf8 -m unittest discover -s tests -p test_ui_and_cli.py -k test_app_js_s1
 python -B -X utf8 -m unittest discover -s tests -p test_patrol.py
 ```
 
