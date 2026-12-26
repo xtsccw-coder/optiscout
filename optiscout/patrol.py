@@ -2,6 +2,7 @@
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -192,6 +193,15 @@ def _affected(candidates, packages, manifests, source, python_names):
         return {key for key, c in candidates.items() if _open(c)}
     python_uids = {"pypi:" + name for name in python_names}
     match = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(packages))) + r")(?!\w)") if packages else None
+
+    def mentions(text):
+        return bool(match.search(text.casefold().replace("-", "_")))
+
+    @cache
+    def file_mentions(path):
+        # 同一文件可能关联多条建议。只在这次巡逻内复用判断结果，不保留解压后的源码。
+        return mentions(source.get(path, ""))
+
     direct, nearby = set(), set()
     for key, c in candidates.items():
         if not _open(c):
@@ -202,14 +212,17 @@ def _affected(candidates, packages, manifests, source, python_names):
             direct.add(key)
             continue
         paths = {loc.rpartition(":")[0] for loc in c["locations"]}
+        if paths.intersection(manifests):
+            direct.add(key)
+            continue
         if any(Path(m).parent != Path(".") and Path(path).is_relative_to(Path(m).parent)
                for m in manifests for path in paths):
             nearby.add(key)
+        if not match:
+            continue
         text = " ".join([c["title"], *c.get("search_hints", []),
-                         *(source.get(path, "") for path in paths),
                          *(str(ref.get("package_name") or ref.get("name")) for ref in refs)])
-        text = text.casefold().replace("-", "_")
-        if paths.intersection(manifests) or (match and match.search(text)):
+        if mentions(text) or any(map(file_mentions, paths)):
             direct.add(key)
     if direct or nearby:
         return direct or nearby

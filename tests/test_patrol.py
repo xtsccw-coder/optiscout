@@ -1,13 +1,15 @@
 import json
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from optiscout.backends import Backend
 from optiscout.common import digest, read, save
-from optiscout.patrol import dismiss_change, run_patrol
+from optiscout.patrol import _affected, dismiss_change, run_patrol
 from optiscout.pipeline import Pipeline
 from optiscout.records import build_resume_cmd, read_events
+from optiscout.scan import SourceSnapshot
 from optiscout.webui import run_view
 from test_batch2 import BatchCase
 
@@ -92,6 +94,17 @@ class PatrolTests(BatchCase):
         self.assertEqual(result["changes"][0]["change_type"], "dependency_changed")
         self.assertEqual(result["budget"]["calls_used"], 1)
         self.assertEqual(self.patrol(max_calls=0)["changes"], [])
+
+    def test_shared_source_is_checked_once_per_patrol(self):
+        # 同一个文件内有多条建议；命中和未命中都只需检查一次，下次巡逻重新判断。
+        candidates = {str(n): dict(status="verified", locations=[f"app.py:{n}"], title="示例")
+                      for n in range(1, 11)}
+        source = SourceSnapshot({"app.py": zlib.compress(b"from sample_lib import retry")})
+        for name, expected in (("sample_lib", set(candidates)), ("unrelated", set())):
+            with self.subTest(name=name), patch("optiscout.scan.zlib.decompress", wraps=zlib.decompress) as unpack:
+                actual = _affected(candidates, {name}, {"requirements.txt"}, source, set())
+                self.assertEqual(actual, expected)
+                self.assertEqual(unpack.call_count, 1)
 
     def test_normalized_package_references_are_specific_to_pypi(self):
         python = self.put("project/requirements.txt", "friendly-bard~=1.0\n")
