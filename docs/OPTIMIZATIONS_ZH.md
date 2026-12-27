@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [使用手册](usage.md) · [变更记录](../CHANGELOG.md)
 
-以下改动在开发分支上，尚未发布新版安装包。
+以下改动已包含在 [Optiscout v0.2.2](https://github.com/xtsccw-coder/optiscout/releases/tag/v0.2.2) 中。安装版和免安装版均支持。
 
 ## 扫描文件夹和查看建议
 

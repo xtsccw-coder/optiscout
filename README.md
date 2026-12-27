@@ -63,7 +63,7 @@ python -B -m optiscout run tests/fixtures/sample_project --config tests/fixtures
 
 ## 想了解更多
 
-[巡逻和历史面板优化说明与实测数据](docs/OPTIMIZATIONS_ZH.md) · 开发分支，尚未随安装包发布。
+[v0.2.2 更新说明](https://github.com/xtsccw-coder/optiscout/releases/tag/v0.2.2) · [巡逻和历史面板优化说明与实测数据](docs/OPTIMIZATIONS_ZH.md)
 
 [使用手册](docs/usage.md) · [设计说明](docs/design.md) · [路线图](docs/roadmap.md) · [参与贡献](CONTRIBUTING.md) · [报告安全问题](SECURITY.md)
 

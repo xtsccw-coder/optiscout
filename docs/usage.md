@@ -42,7 +42,7 @@ v0.2 增加三类标准 HTTP 模型通道。`openai_compat` 兼容 OpenAI、Deep
 
 ## 从源码运行和离线体验
 
-用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.2.1 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.1/optiscout-0.2.1.zip)，进入解压目录。也可以用 Git 获取代码。
+用 Python 3.12 直接运行源码，无须安装第三方 Python 包。下载并解压 [v0.2.2 源码](https://github.com/xtsccw-coder/optiscout/releases/download/v0.2.2/optiscout-0.2.2.zip)，进入解压目录。也可以用 Git 获取代码。
 
 ```sh
 git clone https://github.com/xtsccw-coder/optiscout.git
